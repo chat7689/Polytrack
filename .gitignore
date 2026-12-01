@@ -4,3 +4,6 @@ tools/db/tracks.json
 # notes for Claude (local only: private details of the setup), and render checks
 CLAUDE.md
 tools/shots/
+
+# the open-world map: private until it is released (never on the site before then)
+private/

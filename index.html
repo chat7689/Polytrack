@@ -15095,7 +15095,8 @@ const Preview = {
     $('pvTitle').textContent = 'Season ' + NEXT_SEASON + ' preview';
     $('bPvTrailer').hidden = !Trailer.ready();
     h += '<div class="pvSec">Open world</div><div class="pvGrid"><div class="pvCard" style="grid-column:1/-1"><div class="pvTop"><span class="pvTag">FREE</span><b>' + E(City.level.name) + '</b></div>' +
-      '<p>' + E(City.level.blurb) + '</p><div class="pvBtns"><button class="primary small" data-free="1">Drive</button></div></div></div>';
+      '<p>' + E(City.level.blurb) + '</p><div class="pvBtns"><button class="primary small" data-free="1">Drive</button>' +
+      (City.kit ? '' : '<span style="font-size:12px;color:var(--dim)">Asks for the folder with the map\'s files (private/maps on your computer).</span>') + '</div></div></div>';
     for (let sec = 0; sec < 4 && NEXT_LEVELS.length; sec++) {
       h += '<div class="pvSec">Section ' + 'ABCD'.charAt(sec) + '</div><div class="pvGrid">';
       NEXT_LEVELS.forEach((lv, k) => {
@@ -15129,9 +15130,9 @@ const Preview = {
  * goal, clock or board, and nothing driven in it is saved (it is played as a
  * preview level, FREE_I). The streets, building outlines and ground heights
  * are real (OpenStreetMap and the U.S. Geological Survey, turned into
- * maps/eugene.js by tools/city/osm2city.js); maps/city.js builds the world
- * from them. Both files are fetched from this site only when the map is
- * opened, so the game loads no slower for anyone else.
+ * eugene.js by tools/city/osm2city.js); city.js builds the world from them.
+ * Until the map is released none of those files is on the site: the owner
+ * picks them from their own computer (City.pick), so nobody else can open it.
  *
  * What a later purpose can build on: City.cur keeps the street network
  * (nodes, edges with names), the named places, every spot a car can be put
@@ -15139,27 +15140,48 @@ const Preview = {
  * course.free, which is where a clock, checkpoints or other cars would go.
  */
 const City = {
-  VERSION: 3,
   level: { id: 'free-eugene', free: true, city: 'eugene', section: -1, name: 'South Eugene', look: 8,
     blurb: 'A real part of Eugene to drive around freely: South Eugene High School and the streets round it, from Lincoln Street to Hilyard and from 18th Avenue to 27th, College Hill, Amazon Parkway and the creek, Amazon Park and the pool, Civic Park, the shops on Willamette. No clock and no finish.' },
-  kit: null, cur: null, loading: null, t: 0, street: null, held: 0,
-  /** the builder and the map's data: two files of this site, fetched once */
-  load() {
-    if (this.loading) return this.loading;
-    const one = (src) => new Promise((ok, no) => {
-      const el = document.createElement('script');
-      el.src = src + '?v=' + this.VERSION;
-      el.onload = ok; el.onerror = () => no(new Error('could not load ' + src));
-      document.head.appendChild(el);
+  kit: null, cur: null, t: 0, street: null, held: 0, urls: null,
+  /* The map is NOT part of the site until it is released. Its builder, data
+     and pictures are files on the owner's own computer (private/maps, kept out
+     of the repo), chosen by hand each time; nothing here can fetch them. A
+     hidden button was the only gate before, and the files were on the public
+     site: anyone could type City.drive() in the browser's console and play. */
+  FILES: ['city.js', 'eugene.js'],
+  /** asks for the folder with the map's files */
+  pick() {
+    return new Promise((ok) => {
+      const el = document.createElement('input');
+      el.type = 'file'; el.multiple = true; el.webkitdirectory = true;
+      el.addEventListener('change', () => ok(this.take(el.files)));
+      el.addEventListener('cancel', () => ok(false));
+      el.click();
     });
-    this.loading = Promise.all([one('maps/city.js'), one('maps/eugene.js')]).then(() => { this.kit = CityKit({ THREE, GROUND_Y, base: 'maps/' }); });
-    this.loading.catch(() => { this.loading = null; });
-    return this.loading;
+  },
+  /** takes the chosen files: the two scripts are run from their text, the pictures are held as local addresses */
+  async take(files) {
+    const by = {};
+    for (const f of files) by[f.name] = f;
+    if (!this.FILES.every((n) => by[n])) { UI.toast('That folder does not hold the map: it needs city.js and eugene.js.'); return false; }
+    for (const n of this.FILES) {
+      const el = document.createElement('script');
+      el.textContent = await by[n].text();
+      document.head.appendChild(el);
+    }
+    if (typeof CityKit !== 'function' || typeof CityData !== 'object') { UI.toast('Those files are not the map.'); return false; }
+    this.urls = {};
+    for (const n in by) if (/\.jpe?g$/i.test(n)) this.urls[n] = URL.createObjectURL(by[n]);
+    // (a picture is asked for as 'eugene/q00.jpg': found here by its name alone)
+    this.kit = CityKit({ THREE, GROUND_Y, url: (p) => this.urls[String(p).split('/').pop()] || '' });
+    return true;
   },
   async drive(btn) {
-    if (btn) { btn.disabled = true; btn.textContent = 'Building the map…'; }
+    // only from the owner's preview (the server has checked the admin sign-in), and only with the owner's files
+    if (!Preview.on) return;
+    if (!this.kit && !(await this.pick())) return;
+    if (btn) { btn.disabled = true; btn.textContent = 'Building the map\u2026'; }
     try {
-      await this.load();
       await new Promise((r) => setTimeout(r, 30));            // (the button's new text is on screen before the half second of building)
       Autopilot.on = false;
       Game.data[FREE_I] = { free: true, valid: true, strips: [], gates: [], path: [], start: { pos: [0, 0, 0], heading: 0 } };
@@ -15167,7 +15189,7 @@ const City = {
       Game.startLevel(FREE_I);
     } catch (e) {
       console.warn('aiPolytrack: open world', e);
-      UI.toast('The map could not be loaded.');
+      UI.toast('The map could not be built.');
     }
     if (btn) { btn.disabled = false; btn.textContent = 'Drive'; }
   },

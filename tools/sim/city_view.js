@@ -13,7 +13,16 @@
 window.CV = {
   W: 1280, H: 720,
   size(w, h) { const A = T.App; A.renderer.setPixelRatio(1); A.renderer.setSize(w, h, false); A.camera.aspect = w / h; A.camera.updateProjectionMatrix(); },
+  /** in a test copy served by tools/serve.js: the map's files straight from private/maps (the real game asks for the folder) */
+  async load() {
+    if (T.City.kit) return;
+    const names = ['city.js', 'eugene.js', 'all.jpg', 'q00.jpg', 'q01.jpg', 'q10.jpg', 'q11.jpg'], files = [];
+    for (const n of names) { const r = await fetch('/private/maps/' + n); files.push(new File([await r.blob()], n)); }
+    await T.City.take(files);
+    T.Preview.on = true;
+  },
   async open() {
+    await this.load();
     await T.City.drive();
     for (let k = 0; k < 3; k++) T.Game.frame(1 / 30);
     this.size(this.W, this.H);

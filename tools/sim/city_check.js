@@ -12,8 +12,9 @@ const h = require('./harness.js');
 const THREE = h.THREE;
 const m = h.load();
 const root = path.join(__dirname, '..', '..');
-require(path.join(root, 'maps', 'eugene.js'));
-require(path.join(root, 'maps', 'city.js'));
+// (the map's files are private until it is released: private/maps, not in the repo)
+require(path.join(root, 'private', 'maps', 'eugene.js'));
+require(path.join(root, 'private', 'maps', 'city.js'));
 const quick = process.argv[2] === 'quick';
 
 const t0 = Date.now();

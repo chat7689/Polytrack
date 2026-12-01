@@ -576,7 +576,8 @@ const js = '/* aiPolytrack city data: South Eugene. Made by tools/city/osm2city.
   '   Map data (c) OpenStreetMap contributors, Open Database License (openstreetmap.org/copyright).\n' +
   '   Heights: U.S. Geological Survey 3D Elevation Program (public domain). */\n' +
   '(function (g) { (g.CityData = g.CityData || {}).eugene = ' + JSON.stringify(out) + '; })(typeof self !== \'undefined\' ? self : globalThis);\n';
-const dest = outFile || path.join(__dirname, '..', '..', 'maps', 'eugene.js');
+// (private/maps is kept out of the repo: the map is not on the site until it is released)
+const dest = outFile || path.join(__dirname, '..', '..', 'private', 'maps', 'eugene.js');
 fs.mkdirSync(path.dirname(dest), { recursive: true });
 fs.writeFileSync(dest, js);
 const kinds = {}; for (const b of buildings) kinds[b.k] = (kinds[b.k] || 0) + 1;
