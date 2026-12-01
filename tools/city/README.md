@@ -1,10 +1,17 @@
 # The open world's map data
 
-`maps/eugene.js` (the city the game loads) and `maps/eugene/*.jpg` (the aerial
-photo on its ground) are made from four downloads. The downloads themselves are
-not in the repo.
+The map is PRIVATE until it is released: its files live in `private/maps/`
+(`city.js` the builder, `eugene.js` the data, five `.jpg` pictures of the
+ground), which is not in the repo and so never on the site. The game cannot
+fetch them; the owner picks that folder by hand from the preview screen.
+(They were on the site at first, behind nothing but a hidden button, and a
+player opened the map from the browser's console.) To release the map, put the
+files back on the site and give `City` in index.html a loader for them.
 
-    python tools/city/photo.py <north.jpg> <south.jpg> maps/eugene <work-dir>
+`eugene.js` and the pictures are made from four downloads, which are not in
+the repo either.
+
+    python tools/city/photo.py <north.jpg> <south.jpg> private/maps <work-dir>
     node tools/city/osm2city.js <eugene_raw.json> <dem.tif> <chm.tif> <work-dir>/photo_1m.rgb
 
 (`photo.py` first: it writes the small copy of the photo that `osm2city.js`
@@ -76,7 +83,7 @@ and its hills were squeezed north to south by a quarter.
 
 - Map data © OpenStreetMap contributors, Open Database License
   (https://www.openstreetmap.org/copyright). The game shows the credit line
-  while the map is open, and `maps/eugene.js` carries it.
+  while the map is open, and `eugene.js` carries it.
 - Aerial photo: Oregon Statewide Imagery Program, 2022 (public).
 - Heights: U.S. Geological Survey 3D Elevation Program (public domain) and the
   Oregon Department of Geology and Mineral Industries' lidar.
