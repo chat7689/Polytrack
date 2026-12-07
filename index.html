@@ -3336,8 +3336,8 @@ body[data-screen=hud] .creditBadge:not([hidden]),body[data-screen=result] .credi
       </header>
       <div class="clGrid">
         <section class="clLeft">
-          <div class="kick">CLOSED RIGHT NOW</div>
-          <h2 class="clTitle">aiPolytrack opens in</h2>
+          <div class="kick" id="clKick">CLOSED RIGHT NOW</div>
+          <h2 class="clTitle" id="clTitle">aiPolytrack opens in</h2>
           <div class="clCount" id="clCount">--:--:--</div>
           <p class="clWhen" id="clWhen"></p>
           <ul class="clHours">
@@ -16970,6 +16970,8 @@ function ordinal(n) {
 const Hours = {
   open: true, closes: 0, opens: 0, granted: 0, offset: 0, at: 0, timer: 0, checked: false, on: true,   // on: the school-hours rule (the admin can switch it off)
   PT: new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hourCycle: 'h23', weekday: 'short', hour: '2-digit', minute: '2-digit' }),
+  // the morning a new season begins (Monday 7 December 2026, 8:30 AM Pacific): until then the closed screen counts down to it by name
+  NEW_SEASON: { n: 5, at: Date.UTC(2026, 11, 7, 16, 30) },
   now() { return Date.now() + this.offset; },
   /** the rule, for any moment (ms) */
   openAt(ms) {
@@ -17027,6 +17029,9 @@ const Hours = {
     const n = this.now();
     if (this.canPlay()) { clearInterval(this.timer); Game.toMenu(); return; }
     const to = this.nextOpen(n), left = Math.max(0, Math.floor((to - n) / 1000));
+    const fresh = Math.abs(to - this.NEW_SEASON.at) < 60000;
+    $('clKick').textContent = fresh ? 'A NEW SEASON' : 'CLOSED RIGHT NOW';
+    $('clTitle').textContent = fresh ? 'Season ' + this.NEW_SEASON.n + ' starts in' : 'aiPolytrack opens in';
     const hh = Math.floor(left / 3600), mm = Math.floor((left % 3600) / 60), ss = left % 60;
     $('clCount').textContent = String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0') + ':' + String(ss).padStart(2, '0');
     $('clWhen').textContent = 'Opens ' + new Date(to).toLocaleString(undefined, { weekday: 'long', hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' }) + ' Pacific';
