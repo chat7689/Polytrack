@@ -12563,6 +12563,7 @@ const SeasonData = {
     if (d.by) lv.by = d.by;
     const real = this.real(d.real);
     if (real) lv.real = real;
+    lv.seal = id + '\n' + JSON.stringify(d.steps);       // what opens this map's sealed real road (RealRoad.unseal)
     return lv;
   },
   /** a place in the season with no map to drive: one not open yet (opens: when, ms, or null) or one that came wrong (bad) */
@@ -28098,15 +28099,16 @@ const PhotoFinish = {
  * Commons, its author and licence under it, linked to its page there), a map
  * of where it is (drawn from OpenStreetMap, which is credited on it) and a
  * link that opens the place in Google Maps. What to show is the map's own
- * `real` (SeasonData.real); the two pictures are files of this site. A
- * picture that is not there is left out; a map with no `real` has no block.
+ * `real` (SeasonData.real), this page's table (OF), or the map's sealed
+ * file (unseal); the pictures are files of this site. A picture that is
+ * not there is left out; a map with none of the three has no block.
  */
 const RealRoad = {
   shown: '',
   /**
-   * This season's real roads, by map id, for a map whose row carries no
-   * `real` of its own. A section's entries go up with its pictures (real/)
-   * when the section opens: a map with neither simply has no block.
+   * Real roads that are no secret (the season's first section, named in
+   * What's New), by map id; their pictures are plain files in real/. The
+   * other sections' are sealed (unseal). A map with neither has no block.
    */
   OF: {
     s6c1: { place: 'Stelvio Pass, Italy', by: 'Gabri80', lic: 'Public domain', src: 'File:Stelvio tornanti.JPG', ll: [46.537, 10.468], z: 14 },
@@ -28114,25 +28116,62 @@ const RealRoad = {
     s6c3: { place: 'Sani Pass, South Africa and Lesotho', by: 'Vaiz Ha', lic: 'CC BY 2.0', src: 'File:Sani Pass heading into Lesotho.jpg', ll: [-29.585, 29.288], z: 14 },
     s6c4: { place: 'Col de Turini, France', by: 'Anthospace', lic: 'CC BY-SA 4.0', src: 'File:As Col de Turini- Lacets avant Moulinet.jpg', ll: [43.9775, 7.3917], z: 14 }
   },
+  want: '', sealed: {},
   show(lv) {
-    const box = $('cdReal'), r = lv && !lv.closed && SeasonData.ID.test(lv.id) ? SeasonData.real(lv.real) || SeasonData.real(this.OF[lv.id]) : null;
-    if (!r) { box.hidden = true; this.shown = ''; return; }
-    box.hidden = false;
-    if (this.shown === lv.id) return;
-    this.shown = lv.id;
+    const ok = !!lv && !lv.closed && SeasonData.ID.test(lv.id), id = ok ? lv.id : '';
+    const r = ok ? SeasonData.real(lv.real) || SeasonData.real(this.OF[id]) : null;
+    this.want = id;
+    if (r) { this.paint(id, r, 'real/' + id + '.jpg', 'real/' + id + '_map.jpg'); return; }
+    $('cdReal').hidden = true; this.shown = '';
+    // a map the server sent may have its real road sealed in real/<id>.bin
+    if (ok && lv.seal) this.unseal(lv).then((s) => { if (s && this.want === id) this.paint(id, s.real, s.photo, s.map); });
+  },
+  /**
+   * A road nobody may see before its section opens is on the site SEALED:
+   * real/<id>.bin holds its `real` and both pictures, encrypted (AES-GCM)
+   * with a key made from the map's own steps, which the server gives out
+   * only once the map is open. So the file can be on the public site from
+   * the start and says nothing until that morning. (Made by seal.js, kept
+   * with the maps' private files; a map whose steps change needs a new one.)
+   * Answers { real, photo, map } (the pictures as object URLs) or null.
+   */
+  async unseal(lv) {
+    const id = lv.id;
+    if (this.sealed[id] !== undefined) return this.sealed[id] || null;
+    let out;
+    try {
+      const res = await fetch('real/' + id + '.bin');
+      if (res.status === 404 || !window.crypto || !crypto.subtle) out = false;
+      else if (res.ok) {
+        const buf = await res.arrayBuffer();
+        out = false;
+        const key = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', new TextEncoder().encode(lv.seal)), 'AES-GCM', false, ['decrypt']);
+        const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(buf, 0, 12) }, key, new Uint8Array(buf, 12)));
+        const dv = new DataView(plain.buffer, plain.byteOffset, plain.byteLength), n = dv.getUint32(0), m = dv.getUint32(4 + n);
+        const real = SeasonData.real(JSON.parse(new TextDecoder().decode(plain.subarray(4, 4 + n))));
+        const pic = (a, b) => URL.createObjectURL(new Blob([plain.subarray(a, b)], { type: 'image/jpeg' }));
+        if (real && 8 + n + m < plain.length) out = { real, photo: pic(8 + n, 8 + n + m), map: pic(8 + n + m, plain.length) };
+      }
+    } catch (e) { /* the wrong key (the map was changed), or a file cut short: no block */ }
+    if (out !== undefined) this.sealed[id] = out;        // (a request that failed on the way is tried again next time)
+    return out || null;
+  },
+  paint(id, r, photo, map) {
+    $('cdReal').hidden = false;
+    if (this.shown === id) return;
+    this.shown = id;
     $('rrPlace').textContent = r.place;
     $('rrLink').href = 'https://www.google.com/maps/@?api=1&map_action=map&center=' + r.ll[0].toFixed(5) + '%2C' + r.ll[1].toFixed(5) + '&zoom=' + r.z + '&basemap=satellite';
     const credit = $('rrCredit');
     credit.textContent = 'Photo: ' + r.by + ', ' + r.lic + ', Wikimedia Commons';
     credit.href = 'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(r.src.slice(5).replace(/ /g, '_'));
-    const id = lv.id;
-    for (const [img, fig, file, alt] of [['rrPhoto', 'rrPhotoFig', id + '.jpg', 'A photo of ' + r.place], ['rrMap', 'rrMapFig', id + '_map.jpg', 'A map of where ' + r.place + ' is']]) {
+    for (const [img, fig, src, alt] of [['rrPhoto', 'rrPhotoFig', photo, 'A photo of ' + r.place], ['rrMap', 'rrMapFig', map, 'A map of where ' + r.place + ' is']]) {
       const el = $(img), f = $(fig);
       f.hidden = true;
       el.alt = alt;
       el.onload = () => { if (this.shown === id) f.hidden = false; };
       el.onerror = () => { if (this.shown === id) f.hidden = true; };
-      el.src = 'real/' + file;
+      el.src = src;
     }
   },
   /** a picture of the block, as large as the window takes (a click or Esc puts it away) */
