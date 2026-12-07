@@ -22689,7 +22689,7 @@ const WhatsNew = {
   /** last season's champion gets a line (again once the podium has loaded) */
   note() {
     const champ = Champion.data && Champion.data.podium && Champion.data.podium[0];
-    $('wnNote').textContent = champ ? 'Congratulations to ' + champ.n + ', ' + (Champion.data.label || 'last season') + '\'s champion.' : '';
+    $('wnNote').textContent = champ && !Champion.data.leader ? 'Congratulations to ' + champ.n + ', ' + (Champion.data.label || 'last season') + '\'s champion.' : '';
   },
   close() {
     $('wnBox').hidden = true;
@@ -28049,6 +28049,15 @@ const PhotoFinish = {
  */
 const Champion = {
   data: null, at: 0,
+  /**
+   * Season 4's maps. The server closes Season 4 with the first sign-in or
+   * run after Season 5's first opening time (_season_roll in schema.sql), so
+   * for a while this page is up and Season 4 has no champion yet: the card
+   * then shows who LEADS it, worked out the way close_season will, and never
+   * the champion of the season before.
+   */
+  LAST: { label: 'Season 4', ids: ['s5c1', 's5c2', 's5c3', 's5c4', 's5c5', 's5c6', 's5c7', 's5c8',
+    's5c9', 's5c10', 's5c11', 's5c12', 's5c13', 's5c14', 's5c15', 's5c16'] },
   async load() {
     if (!Cloud.on || !Cloud.user || Date.now() - this.at < 5 * 60000) return;
     this.at = Date.now();
@@ -28056,13 +28065,37 @@ const Champion = {
       const rows = await Cloud.q(Cloud.sb.from('season_awards').select('season, data').like('season', 'final:%'));
       const list = (rows || []).map((r) => r.data).filter((d) => d && Array.isArray(d.podium) && d.podium.length);
       list.sort((a, b) => (b.closed_at || 0) - (a.closed_at || 0));
-      this.data = list[0] || null;
+      let d = list[0] || null;
       const had = Profiles.finals.length;
       Profiles.finals = list;
       if (list.length !== had) Profiles.refresh();
+      // the season just ended is not closed yet: its leader for now, and another look in half a minute
+      if (this.LAST.label === 'Season ' + (SEASON - 1) && !list.some((x) => x.label === this.LAST.label)) {
+        d = await this.leader();
+        this.at = Date.now() - 5 * 60000 + 30000;
+      }
+      this.data = d;
       if (!$('wnBox').hidden) WhatsNew.note();
     } catch (e) { this.data = null; }
     this.render();
+  },
+  /** the standings of LAST from the boards, in close_season's own order: most maps, lowest total, then who got there first */
+  async leader() {
+    try {
+      const per = {};
+      for (let from = 0; from < 20000; from += 1000) {
+        const page = await Cloud.q(Cloud.sb.from('bests').select('uid, course_id, display_name, banned, time_ms, updated_ms')
+          .in('course_id', this.LAST.ids).order('uid').order('course_id').range(from, from + 999)) || [];
+        for (const r of page) {
+          if (!r || r.banned || !r.uid || typeof r.time_ms !== 'number') continue;
+          const p = per[r.uid] || (per[r.uid] = { uid: r.uid, n: r.display_name || 'Driver', count: 0, total_ms: 0, fin: 0 });
+          p.count++; p.total_ms += r.time_ms; p.fin = Math.max(p.fin, Number(r.updated_ms) || 0);
+        }
+        if (page.length < 1000) break;
+      }
+      const all = Object.keys(per).map((k) => per[k]).sort((a, b) => (b.count - a.count) || (a.total_ms - b.total_ms) || (a.fin - b.fin));
+      return all.length ? { label: this.LAST.label, leader: true, podium: all.slice(0, 3) } : null;
+    } catch (e) { return null; }
   },
   render() {
     const card = $('champCard'), d = this.data;
@@ -28070,7 +28103,7 @@ const Champion = {
     if (!d) return;
     const E = escapeHtml, [a, b, c] = d.podium;
     $('champIcon').innerHTML = Profiles.icon(a.uid, 30) || '<span class="pIcon t0" style="--ps:30px"><b>♛</b></span>';
-    $('champKick').textContent = String(d.label || 'Last season') + ' champion';
+    $('champKick').textContent = String(d.label || 'Last season') + (d.leader ? ' leader' : ' champion');
     $('champName').textContent = a.n;
     // the season pots, as close_season paid them: [{pot (0 to 3 a section, 4 the season), uid, n, amount}]
     const sp = (Array.isArray(d.pots) ? d.pots : []).filter((x) => x && typeof x.amount === 'number'), top = sp.find((x) => x.pot === 4);
@@ -28078,7 +28111,7 @@ const Champion = {
     $('champTime').textContent = formatTime(a.total_ms / 1000) + (top ? ' \u00b7 season pot ' + fmtCredits(top.amount) : '');
     $('champRest').innerHTML = [b, c].filter(Boolean).map((r, k) => '<span><i>' + (k + 2) + '</i>' + E(r.n) + '</span>').join('');
     $('champPots').innerHTML = sp.filter((x) => x.pot !== 4).map((x) => '<span><i>' + 'ABCD'.charAt(x.pot | 0) + '</i>' + E(fmtCredits(x.amount)) + ' ' + E(x.n) + '</span>').join('');
-    card.title = 'Last season\'s champion: open their card' +
+    card.title = 'Last season\'s ' + (d.leader ? 'leader' : 'champion') + ': open their card' +
       (sp.length ? '. Pots won: ' + sp.map((x) => potName(x) + ' ' + fmtCredits(x.amount) + ', ' + x.n).join('; ') : '');
   }
 };
