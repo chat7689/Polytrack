@@ -28119,12 +28119,14 @@ const RealRoad = {
   want: '', sealed: {},
   show(lv) {
     const ok = !!lv && !lv.closed && SeasonData.ID.test(lv.id), id = ok ? lv.id : '';
-    const r = ok ? SeasonData.real(lv.real) || SeasonData.real(this.OF[id]) : null;
+    // this page's table first; a map the server sent then looks in its sealed file (real/<id>.bin) before its own `real`,
+    // whose pictures would have to be plain files
+    const own = ok ? SeasonData.real(lv.real) : null, r = ok ? SeasonData.real(this.OF[id]) || (lv.seal ? null : own) : null;
+    const plain = (x) => this.paint(id, x, 'real/' + id + '.jpg', 'real/' + id + '_map.jpg');
     this.want = id;
-    if (r) { this.paint(id, r, 'real/' + id + '.jpg', 'real/' + id + '_map.jpg'); return; }
+    if (r) { plain(r); return; }
     $('cdReal').hidden = true; this.shown = '';
-    // a map the server sent may have its real road sealed in real/<id>.bin
-    if (ok && lv.seal) this.unseal(lv).then((s) => { if (s && this.want === id) this.paint(id, s.real, s.photo, s.map); });
+    if (ok && lv.seal) this.unseal(lv).then((s) => { if (this.want !== id) return; if (s) this.paint(id, s.real, s.photo, s.map); else if (own) plain(own); });
   },
   /**
    * A road nobody may see before its section opens is on the site SEALED:
