@@ -28103,8 +28103,19 @@ const PhotoFinish = {
  */
 const RealRoad = {
   shown: '',
+  /**
+   * This season's real roads, by map id, for a map whose row carries no
+   * `real` of its own. A section's entries go up with its pictures (real/)
+   * when the section opens: a map with neither simply has no block.
+   */
+  OF: {
+    s6c1: { place: 'Stelvio Pass, Italy', by: 'Gabri80', lic: 'Public domain', src: 'File:Stelvio tornanti.JPG', ll: [46.537, 10.468], z: 14 },
+    s6c2: { place: 'Tianmen Mountain Road, Zhangjiajie, China', by: 'xiquinhosilva', lic: 'CC BY 2.0', src: 'File:Tianmen Mountain 38183-Zhangjiajie (48757755237).jpg', ll: [29.068, 110.482], z: 14 },
+    s6c3: { place: 'Sani Pass, South Africa and Lesotho', by: 'Vaiz Ha', lic: 'CC BY 2.0', src: 'File:Sani Pass heading into Lesotho.jpg', ll: [-29.585, 29.288], z: 14 },
+    s6c4: { place: 'Col de Turini, France', by: 'Anthospace', lic: 'CC BY-SA 4.0', src: 'File:As Col de Turini- Lacets avant Moulinet.jpg', ll: [43.9775, 7.3917], z: 14 }
+  },
   show(lv) {
-    const box = $('cdReal'), r = lv && !lv.closed && SeasonData.ID.test(lv.id) ? SeasonData.real(lv.real) : null;
+    const box = $('cdReal'), r = lv && !lv.closed && SeasonData.ID.test(lv.id) ? SeasonData.real(lv.real) || SeasonData.real(this.OF[lv.id]) : null;
     if (!r) { box.hidden = true; this.shown = ''; return; }
     box.hidden = false;
     if (this.shown === lv.id) return;
