@@ -2046,6 +2046,22 @@ tr[data-map].hl td,.stRow[data-map].hl{background:rgba(242,115,63,.14)}
 /* the map from above */
 .miniMap{border:1px solid var(--rule);border-radius:4px;background:rgba(7,11,24,.45);aspect-ratio:1/1;max-height:340px;margin-top:8px}
 .miniMap svg{width:100%;height:100%;display:block}
+/* the real road (a map's own page): its photo, where it is, a link to it */
+.realRoad{margin-top:26px;padding-top:16px;border-top:1px solid var(--rule)}
+.realRoad[hidden],.realRoad figure[hidden],.rrBig[hidden]{display:none}
+.rrHead{display:flex;justify-content:space-between;align-items:baseline;gap:6px 16px;flex-wrap:wrap;margin-top:4px}
+.rrHead b{font-size:18px;font-weight:600}
+.rrHead a,.realRoad figcaption a{color:var(--ember);text-decoration:none}
+.rrHead a:hover,.realRoad figcaption a:hover{text-decoration:underline}
+.rrPics{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-top:10px}
+.realRoad figure{margin:0}
+button.rrPic{display:block;width:100%;height:auto;min-height:0;padding:0;margin:0;border:1px solid var(--rule);border-radius:4px;background:rgba(0,0,0,.25);
+  overflow:hidden;cursor:zoom-in;aspect-ratio:16/10;box-shadow:none;transform:none}
+button.rrPic:hover{border-color:var(--ember);transform:none}
+.rrPic img{width:100%;height:100%;object-fit:cover;display:block}
+.realRoad figcaption{font-size:12px;color:rgba(234,240,248,.6);margin-top:6px}
+.rrBig{position:fixed;inset:0;z-index:99990;background:rgba(0,0,0,.9);display:flex;align-items:center;justify-content:center;cursor:zoom-out;padding:3vmin}
+.rrBig img{max-width:100%;max-height:100%;border-radius:4px}
 .mmTrack{fill:none;stroke:rgba(120,150,190,.45);stroke-linejoin:round;stroke-linecap:round}
 .mmLine{fill:none;stroke:#eaf0f8;stroke-width:1.4;stroke-linejoin:round;stroke-linecap:round}
 .mmStart{fill:#3ddbb8} .mmFin{fill:#ffcf5c} .mmArrow{fill:#3ddbb8}
@@ -3230,6 +3246,7 @@ body[data-screen=hud] .creditBadge:not([hidden]),body[data-screen=result] .credi
 </style>
 </head>
 <body>
+<div class="rrBig" id="rrBig" hidden><img id="rrBigImg" alt=""></div>
 <div id="stage">
   <canvas id="view"></canvas>
   <div class="vignette"></div>
@@ -4012,6 +4029,21 @@ body[data-screen=hud] .creditBadge:not([hidden]),body[data-screen=result] .credi
             <div class="podium3"><canvas id="cdPodiumCanvas"></canvas><div class="p3Labels" id="cdPodiumLabels"></div></div>
             <div class="kick" style="margin-top:20px">THE MAP FROM ABOVE</div>
             <div class="miniMap" id="cdMiniMap"></div>
+          </div>
+        </div>
+        <!-- the real road this map is drawn from: a photo of it, a map of where it is, a link to it (RealRoad) -->
+        <div class="realRoad" id="cdReal" hidden>
+          <div class="kick">THE REAL ROAD</div>
+          <div class="rrHead"><b id="rrPlace"></b><a id="rrLink" target="_blank" rel="noopener noreferrer">Open in Google Maps ↗</a></div>
+          <div class="rrPics">
+            <figure id="rrPhotoFig" hidden>
+              <button type="button" class="rrPic" id="rrPhotoBtn" title="Show it larger"><img id="rrPhoto" alt="" decoding="async"></button>
+              <figcaption><a id="rrCredit" target="_blank" rel="noopener noreferrer"></a></figcaption>
+            </figure>
+            <figure id="rrMapFig" hidden>
+              <button type="button" class="rrPic" id="rrMapBtn" title="Show it larger"><img id="rrMap" alt="" decoding="async"></button>
+              <figcaption>Where it is. Map data © OpenStreetMap contributors</figcaption>
+            </figure>
           </div>
         </div>
       </div>
@@ -12504,6 +12536,22 @@ const SeasonData = {
     if (d.by !== undefined && (typeof d.by !== 'string' || d.by.length > 40)) return 'by';
     return '';
   },
+  /**
+   * The real road a map is drawn from: { place, by, lic, src, ll: [lat, lon], z }
+   * (the place's name; the photo's author, licence and its "File:..." title on
+   * Wikimedia Commons; where it is and how close a map of it should be). Null
+   * unless every part is sound: a map is never refused for this, it only goes
+   * without the block. The pictures are files of the site, real/<id>.jpg and
+   * real/<id>_map.jpg, named by the map's id and nothing from here.
+   */
+  real(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+    const txt = (x, n) => typeof x === 'string' && !!x.trim() && x.length <= n && !/[\u0000-\u001f<>]/.test(x);
+    if (!txt(v.place, 80) || !txt(v.by, 80) || !txt(v.lic, 30) || !txt(v.src, 240) || !/^File:[^[\]{}|#?]+$/.test(v.src)) return null;
+    const ll = v.ll;
+    if (!Array.isArray(ll) || ll.length !== 2 || typeof ll[0] !== 'number' || typeof ll[1] !== 'number' || !(Math.abs(ll[0]) <= 90) || !(Math.abs(ll[1]) <= 180)) return null;
+    return { place: v.place.trim(), by: v.by.trim(), lic: v.lic.trim(), src: v.src.trim(), ll: [ll[0], ll[1]], z: Number.isInteger(v.z) && v.z >= 2 && v.z <= 20 ? v.z : 12 };
+  },
   /** a level entry from a row that passed check() (the row's data is copied: nothing the game does can change the row) */
   level(row) {
     const d = JSON.parse(JSON.stringify(row.data));
@@ -12513,6 +12561,8 @@ const SeasonData = {
     if (d.look !== undefined) lv.look = d.look;
     if (d.decor) lv.decor = d.decor;
     if (d.by) lv.by = d.by;
+    const real = this.real(d.real);
+    if (real) lv.real = real;
     return lv;
   },
   /** a place in the season with no map to drive: one not open yet (opens: when, ms, or null) or one that came wrong (bad) */
@@ -28043,6 +28093,46 @@ const PhotoFinish = {
 };
 
 /**
+ * The real road, on a map's own page: a photo of the place (from Wikimedia
+ * Commons, its author and licence under it, linked to its page there), a map
+ * of where it is (drawn from OpenStreetMap, which is credited on it) and a
+ * link that opens the place in Google Maps. What to show is the map's own
+ * `real` (SeasonData.real); the two pictures are files of this site. A
+ * picture that is not there is left out; a map with no `real` has no block.
+ */
+const RealRoad = {
+  shown: '',
+  show(lv) {
+    const box = $('cdReal'), r = lv && !lv.closed && SeasonData.ID.test(lv.id) ? SeasonData.real(lv.real) : null;
+    if (!r) { box.hidden = true; this.shown = ''; return; }
+    box.hidden = false;
+    if (this.shown === lv.id) return;
+    this.shown = lv.id;
+    $('rrPlace').textContent = r.place;
+    $('rrLink').href = 'https://www.google.com/maps/@?api=1&map_action=map&center=' + r.ll[0].toFixed(5) + '%2C' + r.ll[1].toFixed(5) + '&zoom=' + r.z + '&basemap=satellite';
+    const credit = $('rrCredit');
+    credit.textContent = 'Photo: ' + r.by + ', ' + r.lic + ', Wikimedia Commons';
+    credit.href = 'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(r.src.slice(5).replace(/ /g, '_'));
+    const id = lv.id;
+    for (const [img, fig, file, alt] of [['rrPhoto', 'rrPhotoFig', id + '.jpg', 'A photo of ' + r.place], ['rrMap', 'rrMapFig', id + '_map.jpg', 'A map of where ' + r.place + ' is']]) {
+      const el = $(img), f = $(fig);
+      f.hidden = true;
+      el.alt = alt;
+      el.onload = () => { if (this.shown === id) f.hidden = false; };
+      el.onerror = () => { if (this.shown === id) f.hidden = true; };
+      el.src = 'real/' + file;
+    }
+  },
+  /** a picture of the block, as large as the window takes (a click or Esc puts it away) */
+  big(img) {
+    if (!img.getAttribute('src')) return;
+    $('rrBigImg').src = img.src; $('rrBigImg').alt = img.alt;
+    $('rrBig').hidden = false;
+  },
+  close() { $('rrBig').hidden = true; $('rrBigImg').removeAttribute('src'); }
+};
+
+/**
  * Last season's champion, kept on the menu after a new season starts: the
  * podium written by close_season() (supabase/schema.sql) when a season
  * ends, as a 'final:<label>' row of season_awards.
@@ -32141,6 +32231,7 @@ const UI = {
     $('cdLeaderHeading').textContent = list.length ? 'PODIUM' : 'NO TIMES YET — BE THE FIRST';
     const mm = $('cdMiniMap');
     if (mm.dataset.idx !== String(i)) { mm.innerHTML = MiniMap.svg(i, true); mm.dataset.idx = String(i); }
+    RealRoad.show(lv);
   },
   /** the rows of a board of n shown round place `rank`: five above, five below, as [from, to) */
   nearSpan(n, rank) { return [Math.max(0, rank - 6), Math.min(n, rank + 5)]; },
@@ -34590,6 +34681,14 @@ const Game = {
     $('bPfClose').addEventListener('click', () => { $('pfBox').hidden = true; });
     $('pfBox').addEventListener('click', (e) => { if (e.target.id === 'pfBox') $('pfBox').hidden = true; });
     $('champCard').addEventListener('click', () => { const d = Champion.data, a = d && d.podium[0]; if (a) Profiles.open(a.uid, a.n); });
+    $('rrPhotoBtn').addEventListener('click', () => RealRoad.big($('rrPhoto')));
+    $('rrMapBtn').addEventListener('click', () => RealRoad.big($('rrMap')));
+    $('rrBig').addEventListener('click', () => RealRoad.close());
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || $('rrBig').hidden) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      RealRoad.close();
+    }, true);
     $('bWnGo').addEventListener('click', () => WhatsNew.close());
     $('bWnTrailer').addEventListener('click', () => { WhatsNew.close(); Trailer.play('menu'); });
     $('bPvTrailer').addEventListener('click', () => Trailer.play('preview'));

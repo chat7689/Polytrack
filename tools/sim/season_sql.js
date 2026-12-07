@@ -52,7 +52,7 @@ function rows(season) {
     if (c.o !== undefined) data.o = c.o;
     for (const k of Object.keys(lv)) {
       if (k === 'id' || k === 'section' || k === 'name' || typeof lv[k] === 'function') continue;
-      if (!['look', 'blurb', 'decor', 'by'].includes(k)) throw new Error(lv.id + ': the entry has "' + k + '", which a stored map doesn\'t carry (add it to SeasonData and to this tool)');
+      if (!['look', 'blurb', 'decor', 'by', 'real'].includes(k)) throw new Error(lv.id + ': the entry has "' + k + '", which a stored map doesn\'t carry (add it to SeasonData and to this tool)');
       data[k] = lv[k];
     }
     const text = JSON.stringify(data);
