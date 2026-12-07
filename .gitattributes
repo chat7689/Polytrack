@@ -1,1 +1,2 @@
 vendor/* -text
+real/*.bin -text
