@@ -10,7 +10,7 @@ const h = require('./harness.js');
 const m = h.load();
 const THREE = h.THREE;
 const only = process.argv[2];
-const maps = m.LEVELS.concat(m.NEXT_LEVELS).filter((l) => (!only || l.id === only) && (only || !m.validateCourse(l.build()).legacyHull));
+const maps = (only === 'selftest' ? require('./terrain_tests.js')(m) : m.LEVELS.concat(m.NEXT_LEVELS)).filter((l) => (!only || only === 'selftest' || l.id === only) && (only || !m.validateCourse(l.build()).legacyHull));
 let bad = 0, tests = 0;
 for (const lv of maps) {
   const data = m.validateCourse(lv.build());

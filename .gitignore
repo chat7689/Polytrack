@@ -7,3 +7,4 @@ tools/shots/
 
 # the open-world map: private until it is released (never on the site before then)
 private/
+tools/db/eye_runs.json

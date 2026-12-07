@@ -17,7 +17,9 @@ window.CV = {
   async load() {
     if (T.City.kit) return;
     const names = ['city.js', 'eugene.js', 'all.jpg', 'q00.jpg', 'q01.jpg', 'q10.jpg', 'q11.jpg'], files = [];
-    for (const n of names) { const r = await fetch('/private/maps/' + n); files.push(new File([await r.blob()], n)); }
+    // (CV.dir: another folder of the map, e.g. '/private/maps_before/'; pictures that are not there are skipped)
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) names.push('h' + i + j + '.jpg');
+    for (const n of names) { const r = await fetch((this.dir || '/private/maps/') + n); if (!r.ok) { if (n.slice(-3) === '.js') throw new Error('missing ' + n); continue; } files.push(new File([await r.blob()], n)); }
     await T.City.take(files);
     T.Preview.on = true;
   },

@@ -13,8 +13,10 @@ const THREE = h.THREE;
 const m = h.load();
 const root = path.join(__dirname, '..', '..');
 // (the map's files are private until it is released: private/maps, not in the repo)
-require(path.join(root, 'private', 'maps', 'eugene.js'));
-require(path.join(root, 'private', 'maps', 'city.js'));
+// (CITY_MAPS=<folder> checks another copy of the map, e.g. private/maps_next2)
+const MAPS = process.env.CITY_MAPS || path.join(root, 'private', 'maps');
+require(path.join(MAPS, 'eugene.js'));
+require(path.join(MAPS, 'city.js'));
 const quick = process.argv[2] === 'quick';
 
 const t0 = Date.now();
@@ -268,7 +270,7 @@ function driveEdge(E, rev, speedCap) {
       if (l < 0.04) continue;
       n = n.map((v) => v / l);
       const d = dot(n, A[0]);
-      const t = { A, n, d, c: [col[i], col[i + 1], col[i + 2]], row: Math.floor((1 - uv[i / 9 * 6 + 1]) * 16) };
+      const t = { A, n, d, c: [col[i], col[i + 1], col[i + 2]], row: Math.floor((1 - uv[i / 9 * 6 + 1]) * (kit.ROWS || 16)) };
       const kn = Math.round(n[0] * 12) + ',' + Math.round(n[1] * 12) + ',' + Math.round(n[2] * 12) + ':', kd = Math.floor(d / 0.3);
       for (const k of [kd, kd + 1]) { const key = kn + k; (buckets.get(key) || buckets.set(key, []).get(key)).push(t); }
     }

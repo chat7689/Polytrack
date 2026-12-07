@@ -9,13 +9,17 @@ function frameList(data) {
   const out = [];
   const q = new THREE.Quaternion(), e = new THREE.Euler();
   let cum = 0, prev = null;
+  // (grip: a Season 5 surface's (a piece with seg.surf), the lower of the pieces either side of the frame; 1 on every
+  //  other road, the live season's icy turns included, so those are driven exactly as before)
+  const gripOf = (sg) => (sg && sg.surf && sg.grip < 1 ? sg.grip : 1);
   data.strips.forEach((st, si) => st.frames.forEach((f, fi) => {
     const p = new THREE.Vector3().fromArray(f.p);
     if (prev) cum += p.distanceTo(prev);
     prev = p;
     q.setFromEuler(e.set(f.t, f.y, f.r, 'YXZ'));
     out.push({ p, fwd: new THREE.Vector3(0, 0, 1).applyQuaternion(q), up: new THREE.Vector3(0, 1, 0).applyQuaternion(q), x: new THREE.Vector3(1, 0, 0).applyQuaternion(q),
-      yaw: f.y, w: f.w, cum, strip: si, first: fi === 0, last: fi === st.frames.length - 1, r: f.r });
+      yaw: f.y, w: f.w, cum, strip: si, first: fi === 0, last: fi === st.frames.length - 1, r: f.r,
+      grip: Math.min(gripOf(st.segs[Math.max(0, fi - 1)]), gripOf(st.segs[Math.min(fi, st.segs.length - 1)])) });
   }));
   return out;
 }
@@ -50,7 +54,12 @@ function run(m, data, opts) {
     if (!isFinite(tight)) return 99;
     // a banked turn holds more speed
     const bank = Math.min(Math.abs(f.r), 1.3);
-    return vFor(m, tight) * (1 + 0.9 * Math.sin(bank)) * (tight < 40 ? 0.95 : 0.85 + 0.15 * aggr);
+    let va = vFor(m, tight) * (1 + 0.9 * Math.sin(bank)) * (tight < 40 ? 0.95 : 0.85 + 0.15 * aggr);
+    // Season 5's maps (data.s5): never more than the steering lock can turn (the bank allowance put the
+    // car off long fast arcs), and on a loose or icy surface what its grip holds
+    if (data.s5) va = Math.min(va, vFor(m, tight) * (opts.lock || 1));
+    if (f.grip < 1) va = Math.min(va, Math.sqrt((opts.gripK || 0.62) * f.grip * m.CAR.mu * m.CAR.gravity * tight));
+    return va;
   });
   const car = new m.Vehicle(null);
   const s = data.start;
@@ -79,16 +88,19 @@ function run(m, data, opts) {
     const L = 7 + v * 0.42;
     let j = idx;
     while (j < F.length - 1 && F[j].cum - F[idx].cum < L) j++;
-    tmp.copy(F[j].p).addScaledVector(F[j].x, (opts.lane || 0) * F[j].w / 2 * (opts.laneWave ? Math.sin(F[j].cum / 40) : 1)).sub(car.pos);
+    tmp.copy(F[j].p).addScaledVector(F[j].x, (opts.laneAt ? opts.laneAt(F[j].cum) : (opts.lane || 0)) * F[j].w / 2 * (opts.laneWave ? Math.sin(F[j].cum / 40) : 1)).sub(car.pos);
     // into the car's own frame
     car.up.set(0, 1, 0).applyQuaternion(car.quat);
     const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(car.quat), left = new THREE.Vector3(1, 0, 0).applyQuaternion(car.quat);
     const ang = Math.atan2(tmp.dot(left), tmp.dot(fwd));
     // speed plan: the lowest allowed speed ahead, reachable with the brakes
-    let want = 99;
+    let want = 99, gmin = 1;
     for (let k = idx; k < F.length && F[k].cum - F[idx].cum < 180; k++) {
       const d = Math.max(0, F[k].cum - F[idx].cum - 4);
-      const dec = Math.max(6, BRAKE + 13.5 * Math.min(0, F[k].fwd.y));
+      let dec = Math.max(6, BRAKE + 13.5 * Math.min(0, F[k].fwd.y));
+      // (a loose or icy surface anywhere on the way there brakes less well)
+      if (F[k].grip < gmin) gmin = F[k].grip;
+      if (gmin < 1) dec = Math.max(3, dec * 0.8 * gmin);
       want = Math.min(want, Math.sqrt(vAllow[k] * vAllow[k] + 2 * dec * d));
     }
     // a loop or a jump wants everything the car has
@@ -118,6 +130,8 @@ function run(m, data, opts) {
       handbrake: opts.handbrake && tight && Math.abs(ang) > 0.35 ? 1 : 0,
       boost: (opts.boost && straightAhead && v > 18) || (loopy && opts.boost) ? 1 : 0
     };
+    // (coach_check.js: a driver made worse on purpose, from this distance to that)
+    if (opts.tweak) opts.tweak(F[idx].cum, input, v, car);
     if (input.brake) st.brakeTime += H;
     if (input.handbrake) st.hbTime += H;
     if (!car.step(H, world, input)) { st.fail = 'nan'; break; }
@@ -158,9 +172,22 @@ function run(m, data, opts) {
       break;
     }
     if (opts.trace && Math.floor(t * (opts.fine || 4)) !== Math.floor((t - H) * (opts.fine || 4))) opts.trace.push([+t.toFixed(2), Math.round(F[idx].cum), +v.toFixed(1), +car.pos.y.toFixed(1), car.grounded ? 'g' : 'air', +fwd.y.toFixed(2), car.stuckTime.toFixed(2), (car.hullDepth||0).toFixed(2), input.throttle + '' + input.brake, onGrass && !onDeck ? 'GRASS' : '', (car.slipAngle||0).toFixed(2), +F[idx].r.toFixed(2), 'lat ' + (car.pos.clone().sub(F[idx].p).dot(F[idx].x) / (F[idx].w / 2)).toFixed(2), 'n ' + car.pos.clone().sub(F[idx].p).dot(F[idx].up).toFixed(2), 'c' + car.wheels.filter((w) => w.contact).length, 'gR ' + (car.groundRoll||0).toFixed(2), 'wR ' + car.omega.dot(car.fwd).toFixed(2), 'lag ' + (Math.asin(Math.max(-1, Math.min(1, new THREE.Vector3().crossVectors(car.up, F[idx].up).dot(car.fwd)))) * 57).toFixed(1), 'comp ' + car.wheels.map((w) => (0.59 - w.hitDist).toFixed(2)).join('/') + ' load ' + car.wheels.map((w) => ((w.load||0)/1000).toFixed(0)).join('/') + ' df ' + ((car.downforceN||0)/1000).toFixed(1)]);
-    if (off > 4) { st.fail = 'offtrack'; st.at = idx; break; }
-    if (car.stuckTime > 0.9) { st.fail = 'stuck'; st.at = idx; break; }
-    if (car.pos.y < m.GROUND_Y - 8) { st.fail = 'fell'; st.at = idx; break; }
+    // (Escape, escape_check.js) opts.tick sees every step and can end the run; with opts.onFail a
+    // car that leaves the road is put back on the last level stretch behind, as that mode does
+    if (opts.tick && opts.tick(t, F[idx].cum, car)) break;
+    const failed = off > 4 ? 'offtrack' : car.stuckTime > 0.9 ? 'stuck' : car.pos.y < m.GROUND_Y - 8 ? 'fell' : '';
+    if (failed) {
+      st.fail = failed; st.at = idx;
+      if (!opts.onFail) break;
+      opts.onFail(st, F[idx].cum, t);
+      let k = idx;
+      while (k > 0 && (Math.abs(F[k].r) > 0.18 || Math.abs(F[k].fwd.y) > 0.12 || F[k].first || F[k].last)) k--;
+      car.place(new THREE.Vector3(F[k].p.x, F[k].p.y + m.CAR.comHeight + 0.15, F[k].p.z), F[k].yaw);
+      idx = k; off = 0; st.fail = ''; st.at = null;
+      st.respawns = (st.respawns || 0) + 1;
+      if (st.respawns > 60) { st.fail = failed; st.at = idx; break; }
+      continue;
+    }
     const noseOver = () => { const n = new THREE.Vector3(0, 0, 2.03).applyQuaternion(car.quat).add(car.pos); return (n.x - gate.pos.x) * gate.dir.x + (n.z - gate.pos.z) * gate.dir.z >= 0; };
     if (gate && F[idx].cum > F[F.length - 1].cum * 0.5 && (opts.full ? noseOver() && car.pos.distanceToSquared(gate.pos) < 400 : car.pos.distanceToSquared(gate.pos) < gate.radius * gate.radius) && Math.abs(car.pos.y - gate.pos.y) < 7) {
       st.finished = true; st.time = t; rec.push([car.pos.x, car.pos.y, car.pos.z, 1]);

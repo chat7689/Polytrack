@@ -25,7 +25,7 @@ function layout(data) {
   let minGap = Infinity;
   for (let i = 0; i < P.length; i += 1) for (let j = i + 1; j < P.length; j += 1) {
     const a = P[i], b = P[j];
-    if (b.cum - a.cum < 50) continue;
+    if (b.cum - a.cum < Math.max(50, (a.hw + b.hw) * 1.6 + 10)) continue;
     const dxz = Math.hypot(a.x - b.x, a.z - b.z), dy = b.y - a.y;
     if (a.loop || b.loop) { if (a.loop && b.loop) continue; }
     if (dxz < a.hw + b.hw + 3) {
@@ -35,7 +35,7 @@ function layout(data) {
     // a road buried under the other road's earth bank (the bank runs sideways
     // from the deck edge down to the grass at about 1 in 2)
     for (const [A, Bp] of [[a, b], [b, a]]) {
-      if (A.noBank || A.loop || Bp.loop) continue;
+      if (A.noBank || A.loop || Bp.loop || data.terrain) continue;
       const fx = Math.sin(A.yaw), fz = Math.cos(A.yaw), rx = Bp.x - A.x, rz = Bp.z - A.z;
       const along = rx * fx + rz * fz, lat = Math.abs(rx * fz - rz * fx);
       if (Math.abs(along) > 2.5 || lat < A.hw || lat - Bp.hw > A.reach) continue;

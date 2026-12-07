@@ -1,6 +1,8 @@
 const h = require('./harness.js'); const m = h.load(); const B = require('./bot.js');
 for (const lv of m.NEXT_LEVELS) {
   const data = m.validateCourse(lv.build()); const F = B.frameList(data);
+  // (a map on real ground: its corners are on the ground however high they are)
+  if (data.terrain) { console.log(lv.id, lv.name, 'ok (on real ground)'); continue; }
   const out = [];
   for (let i = 2; i < F.length - 2; i++) {
     let dy = F[i + 1].yaw - F[i - 1].yaw; while (dy > Math.PI) dy -= 2 * Math.PI; while (dy < -Math.PI) dy += 2 * Math.PI;

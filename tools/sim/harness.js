@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const THREE = require('three');
 
-const SRC = process.env.SRC || 'C:/Users/malon/skyframe/index.html';
+// (this checkout's own index.html: a git worktree tests its own copy, not the main folder's)
+const SRC = process.env.SRC || path.join(__dirname, '..', '..', 'index.html');
 
 function load() {
   const src = fs.readFileSync(SRC, 'utf8');
@@ -22,13 +23,27 @@ function load() {
   `;
   const exportsList = ['Vehicle', 'PhysicsWorld', 'buildCourse', 'LEVELS', 'validateCourse', 'CAR',
     'GROUND_Y', 'buildMaterials', 'buildGeometry', 'TrackBuilder', 'MAT', 'GEO'];
-  const extra = ['SECTIONS', 'courseCenterAndExtent', 'layoutBackdropPeaks', 'densePath', 'DailyGen', 'courseCheckpoints', 'passesCheckpoint', 'NEXT_LEVELS', 'TrackKit', 'embankment', 'TrackGen', 'TrackChat'];
+  const extra = ['SECTIONS', 'courseCenterAndExtent', 'layoutBackdropPeaks', 'densePath', 'DailyGen', 'courseCheckpoints', 'passesCheckpoint', 'NEXT_LEVELS', 'TrackKit', 'embankment', 'TrackGen', 'TrackChat', 'Terrain', 'S4', 'SeasonData'];
   const ret = 'return {' + exportsList.join(',') + ',' +
     extra.map((k) => k + ': (typeof ' + k + " !== 'undefined' ? " + k + ' : undefined)').join(',') + '};';
   const fn = new Function('THREE', utils + chunk + '\n' + ret);
   const mod = fn(THREE);
   mod.buildMaterials();
   mod.buildGeometry();
+  // Once a season's maps come from the server, LEVELS in the file is sixteen
+  // empty places. The tools then take the maps from the rows season_sql.js
+  // wrote with `json` (a private file): MAPS=<path to the .json>.
+  if (mod.SeasonData && mod.LEVELS.length && mod.LEVELS.every((l) => l.closed)) {
+    const file = process.env.MAPS;
+    if (file && fs.existsSync(file)) {
+      const rows = JSON.parse(fs.readFileSync(file, 'utf8')).maps;
+      rows.forEach((row, i) => {
+        const bad = mod.SeasonData.check(row);
+        if (bad) throw new Error(row.id + ': the row in ' + file + ' is refused (' + bad + ')');
+        mod.LEVELS[i] = mod.SeasonData.level(row);
+      });
+    } else console.error('harness: this index.html has no maps of its own (they come from the server). Set MAPS=<the .json season_sql.js wrote> to test them.');
+  }
   return mod;
 }
 

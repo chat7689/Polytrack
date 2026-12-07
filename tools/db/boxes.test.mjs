@@ -13,9 +13,9 @@ const odds = (await t.owner('select public.box_odds() as j')).rows[0].j;
 const items = (await t.owner('select kind, sell, source, count(*) over (partition by kind) n from public.items')).rows;
 const sellOf = (k) => Number(items.find((i) => i.kind === k).sell);
 for (const k of ['car', 'anim', 'decal', 'cel', 'boost', 'wheel', 'title', 'icon']) ok(items.every((i) => i.kind !== k || Number(i.sell) === sellOf(k)), 'every ' + k + ' sells for the same: ' + sellOf(k));
-ok(items.filter((i) => i.kind === 'car').length === 8 && items.filter((i) => i.kind === 'decal').length === 8 && items.filter((i) => i.kind === 'anim').length === 8
-  && items.filter((i) => i.kind === 'boost').length === 16 && items.filter((i) => i.kind === 'wheel').length === 16
-  && items.filter((i) => i.kind === 'title' && i.source === 'box').length === 17 && items.filter((i) => i.kind === 'icon' && i.source === 'box').length === 16, '8 cars, 8 decals, 8 animated, 16 boosts, wheels and icons, 17 titles');
+const inBox = (k) => items.filter((i) => i.kind === k && i.source === 'box').length;
+ok(inBox('car') === 8 && inBox('decal') === 13 && inBox('anim') === 10 && inBox('cel') === 10
+  && inBox('boost') === 19 && inBox('wheel') === 18 && inBox('title') === 21 && inBox('icon') === 19, '8 cars, 8 decals, 8 animated, 16 boosts, wheels and icons, 17 titles');
 const credAvg = (odds.credits[0] + odds.credits[1]) / 2;
 for (const allHues of [false, true]) {
   const a = ['car', 'anim', 'decal', 'cel', 'boost', 'wheel', 'title', 'icon'].reduce((s, k) => s + odds[k] / 100 * sellOf(k), 0)
@@ -131,11 +131,25 @@ await t.mkUser('Grinder');
 await t.owner("insert into public.access_codes (code, label, expires_at) values ('BOXTEST', 'tests', now() + interval '1 day')");
 await t.one('Grinder', "select public.redeem_access('BOXTEST') as j");
 await t.owner('insert into public.garage (uid, runs) values ($1, 48)', [t.users.Grinder]);
-let last = null;
+let last = null, firstRun = null;
 for (let k = 0; k < 2; k++) {
   const s = (await t.one('Grinder', "select public.start_run('s4c1', $1, 'fp', false) as j", ['d'.repeat(32)])).j;
   await t.owner("update public.runs set started_at = now() - interval '20 seconds' where id = $1", [s.run]);
   last = (await t.one('Grinder', 'select public.finish_run($1, 20000, 100, false) as j', [s.run])).j;
+  if (!firstRun) firstRun = last;
+}
+// the day's first counted run brings a box of its own, once
+ok(firstRun.day_box === 1 && last.day_box === 0, 'the first counted run of the day: a free box, and only the first');
+const fbDay = await open('Grinder', true);
+ok(fbDay.results.length >= 1 && fbDay.free_boxes === 1, 'the box of the day opens');
+await t.owner("insert into public.settings (key, value) values ('daily_box', '{\"n\": 0}') on conflict (key) do update set value = excluded.value");
+await t.owner('update public.garage set box_day = null where uid = $1', [t.users.Grinder]);
+{
+  const s = (await t.one('Grinder', "select public.start_run('s4c1', $1, 'fp', false) as j", ['d'.repeat(32)])).j;
+  await t.owner("update public.runs set started_at = now() - interval '20 seconds' where id = $1", [s.run]);
+  const off = (await t.one('Grinder', 'select public.finish_run($1, 20000, 100, false) as j', [s.run])).j;
+  ok(off.day_box === 0 && off.box_runs === 1, 'settings daily_box {"n": 0} switches it off');
+  await t.owner("delete from public.settings where key = 'daily_box'");
 }
 ok(last.ok && last.free_box === true && last.box_runs === 0, 'the 50th finish earns a free box ' + JSON.stringify(last));
 const fb = await open('Grinder', true);

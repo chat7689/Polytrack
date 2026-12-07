@@ -21,8 +21,13 @@ http.createServer((req, res) => {
     });
     return;
   }
-  const p = path.join(root, decodeURIComponent(req.url.split('?')[0]));
-  if (!p.startsWith(root)) { res.writeHead(403); res.end(); return; }
+  // (a worktree has no private/ folder of its own: a fourth argument says where /private/ is)
+  // (a folder's address is its index.html, as on the real site: the admin page's preview link is "./#preview")
+  let rel = decodeURIComponent(req.url.split('?')[0]);
+  if (rel.endsWith('/')) rel += 'index.html';
+  const priv = process.argv[4] && rel.indexOf('/private/') === 0;
+  const base = priv ? process.argv[4] : root, p = path.join(base, priv ? rel.slice(8) : rel);
+  if (!p.startsWith(base)) { res.writeHead(403); res.end(); return; }
   fs.readFile(p, (e, d) => {
     if (e) { res.writeHead(404); res.end('Not found'); return; }
     res.writeHead(200, { 'Content-Type': types[path.extname(p)] || 'application/octet-stream', 'Cache-Control': 'no-store' });

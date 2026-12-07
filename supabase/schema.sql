@@ -228,6 +228,50 @@ create table if not exists public.course_rules (
 alter table public.course_rules add column if not exists cps real[];
 -- the test driver's own recordings, 40 points (x, z) each (tools/sim/bot_lines.js)
 alter table public.course_rules add column if not exists bots real[];
+-- how far beyond the road's half width a run may be when it passes each
+-- checkpoint, in metres. Empty (every map up to Season 4): 25, and every
+-- checkpoint must be passed. Set (Season 5's hairpin maps, whose checkpoints
+-- are every 10 m): that many metres, and as in the game itself one missed
+-- checkpoint is forgiven but two in a row are not.
+alter table public.course_rules add column if not exists cp_side real;
+
+-- Medals (from Season 5): four target times a map, set from the test
+-- driver's time by set_medal_times (below). Empty: the map has no medals.
+-- ace_ms is the hidden tier above gold: nobody is told it until they beat it.
+alter table public.course_rules add column if not exists bronze_ms integer;
+alter table public.course_rules add column if not exists silver_ms integer;
+alter table public.course_rules add column if not exists gold_ms integer;
+alter table public.course_rules add column if not exists ace_ms integer;
+-- the medals each player holds: one row a tier (1 bronze, 2 silver, 3 gold,
+-- 4 ace), with the time that earned it. A medal goes when its time goes
+-- (the trigger on bests, below); only the functions below touch this.
+create table if not exists public.medals (
+  uid uuid not null,
+  course_id text not null,
+  tier smallint not null check (tier between 1 and 4),
+  time_ms integer not null,
+  at timestamptz not null default now(),
+  primary key (uid, course_id, tier)
+);
+alter table public.medals enable row level security;
+
+-- A season's maps (from Season 5), kept here and not in the game's public
+-- file, so a map that isn't out yet can't be read by anyone. section 0-3,
+-- pos = its place in the section, opens_at = when players get it (empty: no
+-- date yet, so closed), data = the map itself as the game builds it (running
+-- width, steps, look, decor, blurb). No player can read this table: the game
+-- asks season_maps() (below), which hands out only what is open.
+create table if not exists public.season_maps (
+  id text primary key check (id ~ '^s[0-9]{1,3}[a-z]{1,3}[0-9]{1,3}$'),
+  season integer not null check (season between 1 and 9999),
+  section smallint not null check (section between 0 and 3),
+  pos smallint not null check (pos between 0 and 15),
+  opens_at timestamptz,
+  name text not null default '' check (length(name) <= 60),
+  data jsonb not null default '{}' check (jsonb_typeof(data) = 'object' and length(data::text) <= 60000),
+  unique (season, section, pos)
+);
+alter table public.season_maps enable row level security;
 
 -- A computer, as far as a browser can tell: a random id the game keeps in
 -- the browser (id) and a fingerprint of the browser and screen (fp). The
@@ -1010,6 +1054,7 @@ drop function if exists public.close_season(text, text[]);
 create or replace function public.close_season(p_label text, p_courses text[], p_names text[] default null) returns jsonb
 language plpgsql volatile security definer set search_path = public, pg_temp as $$
 declare v jsonb; podium jsonb; maps jsonb := '[]'::jsonb; secs jsonb := '[]'::jsonb; k integer; cnt integer := coalesce(array_length(p_courses, 1), 0);
+  pots jsonb;
 begin
   if coalesce(btrim(p_label), '') = '' or cnt = 0 then
     raise exception 'Give the season a name and its map ids.';
@@ -1021,9 +1066,11 @@ begin
     from public.bests b
     where b.course_id = any(p_courses) and not b.banned
       and not exists (select 1 from public.profiles p where p.id = b.uid and p.banned);
-  -- the overall podium
-  select coalesce(jsonb_agg(jsonb_build_object('uid', uid, 'n', n, 'count', c, 'total_ms', tot) order by c desc, tot asc), '[]'::jsonb) into podium
-  from (select uid, max(n) n, count(*)::int c, sum(t)::bigint tot from _cs_b group by uid order by c desc, tot asc limit 3) r;
+  -- the overall podium (most maps, then the lowest total; between equals,
+  -- whoever got there first: the same order as _season_stand, which the
+  -- season pots show while the season runs)
+  select coalesce(jsonb_agg(jsonb_build_object('uid', uid, 'n', n, 'count', c, 'total_ms', tot) order by c desc, tot asc, fin asc, uid), '[]'::jsonb) into podium
+  from (select uid, max(n) n, count(*)::int c, sum(t)::bigint tot, max(d) fin from _cs_b group by uid order by c desc, tot asc, max(d) asc, uid limit 3) r;
   -- every map's top three
   for k in 1 .. cnt loop
     maps := maps || jsonb_build_array(jsonb_build_object('id', p_courses[k], 'name', coalesce(p_names[k], p_courses[k]), 'i', k - 1,
@@ -1033,12 +1080,15 @@ begin
   -- each section's podium (four maps a section)
   for k in 0 .. ((cnt - 1) / 4) loop
     secs := secs || jsonb_build_array(jsonb_build_object('sec', k, 'maps', least(4, cnt - k * 4),
-      'podium', (select coalesce(jsonb_agg(jsonb_build_object('uid', uid, 'n', n, 'count', c, 'total_ms', tot) order by c desc, tot asc), '[]'::jsonb)
-                 from (select uid, max(n) n, count(*)::int c, sum(t)::bigint tot from _cs_b
-                       where course_id = any(p_courses[k * 4 + 1 : k * 4 + 4]) group by uid order by c desc, tot asc limit 3) r)));
+      'podium', (select coalesce(jsonb_agg(jsonb_build_object('uid', uid, 'n', n, 'count', c, 'total_ms', tot) order by c desc, tot asc, fin asc, uid), '[]'::jsonb)
+                 from (select uid, max(n) n, count(*)::int c, sum(t)::bigint tot, max(d) fin from _cs_b
+                       where course_id = any(p_courses[k * 4 + 1 : k * 4 + 4]) group by uid order by c desc, tot asc, max(d) asc, uid limit 3) r)));
   end loop;
+  -- the season pots go to the leaders just worked out: paid once, whatever
+  -- is run again (see _season_pots_pay)
+  pots := public._season_pots_pay(btrim(p_label), podium, secs);
   v := jsonb_build_object('label', btrim(p_label), 'maps', cnt, 'closed_at', (extract(epoch from now()) * 1000)::bigint,
-    'podium', podium, 'mapPodiums', maps, 'sections', secs);
+    'podium', podium, 'mapPodiums', maps, 'sections', secs, 'pots', pots);
   insert into public.season_awards (season, data) values ('final:' || btrim(p_label), v)
   on conflict (season) do update set data = excluded.data;
   return v;
@@ -1227,6 +1277,7 @@ begin
   update public.profiles set id = p_to, legacy = false, display_name = p_name where id = p_from;
   update public.bests set uid = p_to, display_name = p_name where uid = p_from;
   update public.ghosts set uid = p_to where uid = p_from;
+  update public.medals set uid = p_to where uid = p_from;
   update public.credit_events set uid = p_to where uid = p_from;
   update public.car_customization set uid = p_to where uid = p_from
     and not exists (select 1 from public.car_customization where uid = p_to);
@@ -1405,6 +1456,7 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 declare v_fp text := left(coalesce(p_fp, ''), 64); v_ip text := public._client_ip(); fresh boolean; r jsonb; nm text; sid uuid;
 begin
   if auth.uid() is null then raise exception 'not signed in' using errcode = '28000'; end if;
+  perform public._season_roll_quiet();     -- a new season has begun: the old one closes with the first sign-in or run
   -- which computer this sign-in is on: the first one it names (see _trusted)
   begin sid := nullif(auth.jwt() ->> 'session_id', '')::uuid; exception when others then sid := null; end;
   if sid is not null and coalesce(p_device, '') ~ '^[a-f0-9]{32}$' and exists (select 1 from public.profiles where id = auth.uid()) then
@@ -1454,6 +1506,11 @@ begin
   perform pg_advisory_xact_lock(hashtext('run:' || p.id::text));
   if not public._may_play(p.id) then
     return jsonb_build_object('ok', false, 'error', 'closed', 'message', 'aiPolytrack is closed right now, so times can''t be set.');
+  end if;
+  perform public._season_roll_quiet();     -- (see _season_roll)
+  -- a season map whose day hasn't come (see _map_closed)
+  if public._map_closed(p_course) then
+    return jsonb_build_object('ok', false, 'error', 'unopened', 'message', 'That map isn''t open yet.');
   end if;
   if coalesce(p_course, '') ~ '^d[0-9]{8}$' then
     dd := substr(p_course, 2);
@@ -1531,6 +1588,9 @@ language sql stable security definer set search_path = public, pg_temp as $$
        + coalesce((select (value ->> 'ms')::numeric from public.settings where key = 'run_clock'), 1000)
 $$;
 alter table public.runs add column if not exists wall_ms integer;   -- the real time the run took
+-- a counted run that never reached the finish (partial_run, further down): it
+-- counts where runs are counted and can never become a time
+alter table public.runs add column if not exists partial boolean not null default false;
 
 -- The finish: the time has to fit the real time since the ticket, be no
 -- faster than the map allows, and come from a game window that was in
@@ -1539,20 +1599,23 @@ alter table public.runs add column if not exists wall_ms integer;   -- the real 
 -- no best on that map yet (the best goes up after this check) and the
 -- bonus never paid for it before. Every counted finish also counts toward
 -- the daily challenge: the 300th of a day (midnight to midnight Pacific,
--- like the daily map) pays 300 more, once a day.
+-- like the daily map) pays 300 more, once a day. The counting itself is
+-- _count_run (further down), shared with partial_run: a run given up after
+-- most of the road counts there too, but only a finish gets what is paid
+-- here for crossing the line.
 create or replace function public.finish_run(p_run uuid, p_time_ms integer, p_focus integer, p_auto boolean default false) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare p public.profiles := public._player(); r public.runs; el numeric; fl integer; credited boolean := false; bonus integer := 0;
-  day_runs integer := 0; day_bonus integer := 0; d text := to_char(now() at time zone 'America/Los_Angeles', 'YYYYMMDD');
-  box_runs integer := 0; free_box boolean := false;
-  yday text := to_char((now() at time zone 'America/Los_Angeles')::date - 1, 'YYYYMMDD');
-  v_total integer := 0; v_streak integer := 0; g_day text; streak_bonus integer := 0; streak_box boolean := false;
-  v_ref public.referrals; ref_box boolean := false; ref_name text; v_pass integer := 0; v_xp integer := 0;
+declare p public.profiles := public._player(); r public.runs; el numeric; fl integer; bonus integer := 0; res jsonb;
 begin
   perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
   select * into r from public.runs where id = p_run and uid = p.id for update;
   if not found then return jsonb_build_object('ok', false, 'message', 'This run wasn''t registered with the server, so the time stays on this device only.'); end if;
   if r.status <> 'open' then return jsonb_build_object('ok', false, 'message', 'This run was replaced by a newer one.'); end if;
+  -- (a ticket on a season map that isn't open: its opening was put back after the run began)
+  if public._map_closed(r.course_id) then
+    update public.runs set status = 'void', ended_at = now() where id = r.id;
+    return jsonb_build_object('ok', false, 'message', 'That map isn''t open yet.');
+  end if;
   el := extract(epoch from (now() - r.started_at)) * 1000;
   -- (the slack for a slow connection is at most half the time itself, so a
   -- very short map can't be "finished" the instant it starts)
@@ -1586,94 +1649,17 @@ begin
     return jsonb_build_object('ok', false, 'message', 'Not counted: the game window wasn''t in focus for the run.');
   end if;
   update public.runs set status = 'done', counted = true, ended_at = now(), time_ms = p_time_ms, focus = p_focus, wall_ms = el::integer where id = r.id;
-  -- The time counts, but nothing is earned (boxes, pass, XP, streak) for a
-  -- player-built road shorter than 15 seconds, or past 300 finishes in an
-  -- hour: both are what a script farming rewards looks like.
-  if (r.course_id ~ '^u[0-9]+$' and p_time_ms < 15000)
-     or (select count(*) from public.runs where uid = p.id and counted and ended_at > now() - interval '1 hour') > 300 then
-    return jsonb_build_object('ok', true, 'credited', false, 'bonus', 0, 'day_runs', public._day_runs(p.id), 'day_bonus', 0,
-      'balance', public._balance(p.id), 'box_runs', coalesce((select runs from public.garage where uid = p.id), 0), 'free_box', false,
-      'streak', coalesce((select streak from public.garage where uid = p.id), 0), 'streak_bonus', 0, 'streak_box', false,
-      'ref_box', false, 'ref_name', null, 'pass_runs', coalesce((select pass_runs from public.garage where uid = p.id), 0),
-      'xp', coalesce((select xp from public.garage where uid = p.id), 0));
-  end if;
-  insert into public.garage (uid, runs, total) values (p.id, 1, 1)
-    on conflict (uid) do update set runs = public.garage.runs + 1, total = public.garage.total + 1
-    returning runs, total, streak, streak_day into box_runs, v_total, v_streak, g_day;
-  if box_runs >= 50 then
-    update public.garage set runs = runs - 50, free_boxes = free_boxes + 1 where uid = p.id;
-    box_runs := box_runs - 50; free_box := true;
-  end if;
-  -- the Race Pass: this season's counted finishes (a new season starts again at 0)
-  update public.garage set pass_runs = case when pass_season is distinct from public._pass_season() then 1 else pass_runs + 1 end,
-    pass_season = public._pass_season() where uid = p.id returning pass_runs into v_pass;
-  -- the play streak: the first counted finish of a day (Pacific) keeps it
-  -- going (or starts it again after a missed day) and pays 25 credits a day
-  -- of streak, up to 175; every 7th day in a row is a free box too
-  if g_day is distinct from d then
-    v_streak := case when public._streak_alive(g_day, d) then coalesce(v_streak, 0) + 1 else 1 end;
-    update public.garage set streak = v_streak, streak_day = d, best_streak = greatest(best_streak, v_streak) where uid = p.id;
-    perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
-    if not exists (select 1 from public.credit_events where uid = p.id and kind = 'streak' and note = 'day ' || d) then
-      streak_bonus := least(v_streak, 7) * 25;
-      v_xp := public._add_xp(p.id, 20);
-      insert into public.credit_events (uid, delta, kind, note) values (p.id, streak_bonus, 'streak', 'day ' || d);
-      if v_streak % 7 = 0 then
-        update public.garage set free_boxes = free_boxes + 1 where uid = p.id;
-        streak_box := true;
-      end if;
-    end if;
-  end if;
-  -- a friend's invite pays out at their 10th counted finish: a free box
-  -- each, unless they share a computer (one person with two accounts)
-  if v_total >= 10 then
-    select * into v_ref from public.referrals where uid = p.id and not rewarded for update;
-    if found then
-      if public._same_computer(p.id, v_ref.referrer)
-         or not exists (select 1 from public.profiles where id = v_ref.referrer and not banned) then
-        update public.referrals set rewarded = true, reward = 'none' where uid = p.id;
-      else
-        update public.referrals set rewarded = true, reward = 'boxes' where uid = p.id;
-        update public.garage set free_boxes = free_boxes + 1 where uid = p.id;
-        insert into public.garage (uid, free_boxes) values (v_ref.referrer, 1)
-          on conflict (uid) do update set free_boxes = public.garage.free_boxes + 1;
-        -- (a 0-credit line so the friend's game hears about it right away)
-        insert into public.credit_events (uid, delta, kind, note) values (v_ref.referrer, 0, 'invite_box', p.display_name);
-        ref_box := true;
-        select display_name into ref_name from public.profiles where id = v_ref.referrer;
-      end if;
-    end if;
-  end if;
-  -- driver XP: 10 a counted finish
-  v_xp := public._add_xp(p.id, 10);
+  res := public._count_run(p, r, false);
   -- (this season's maps only: old seasons' maps aren't in the game any more,
   -- so only a script could be "finishing" them for the bonus)
-  if r.course_id = any(public._season_maps()) then
-    perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
-    if not exists (select 1 from public.credit_events where uid = p.id and kind = 'grind' and created_at > now() - interval '10 seconds') then
-      insert into public.credit_events (uid, delta, kind, note) values (p.id, 1, 'grind', 'run ' || r.id::text);
-      update public.runs set paid = true where id = r.id;
-      credited := true;
-    end if;
-    if not exists (select 1 from public.bests where uid = p.id and course_id = r.course_id)
-       and not exists (select 1 from public.credit_events where uid = p.id and kind = 'first_finish' and note = 'map ' || r.course_id) then
-      bonus := 100;
-      insert into public.credit_events (uid, delta, kind, note) values (p.id, bonus, 'first_finish', 'map ' || r.course_id);
-    end if;
+  if (res ->> 'earned')::boolean and r.course_id = any(public._season_maps())
+     and not exists (select 1 from public.bests where uid = p.id and course_id = r.course_id)
+     and not exists (select 1 from public.credit_events where uid = p.id and kind = 'first_finish' and note = 'map ' || r.course_id) then
+    bonus := 100;
+    insert into public.credit_events (uid, delta, kind, note) values (p.id, bonus, 'first_finish', 'map ' || r.course_id);
+    res := res || jsonb_build_object('bonus', bonus, 'balance', public._balance(p.id));
   end if;
-  day_runs := public._day_runs(p.id);
-  if day_runs >= 300 then
-    perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
-    if not exists (select 1 from public.credit_events where uid = p.id and kind = 'daily_runs' and note = 'day ' || d) then
-      day_bonus := 300;
-      v_xp := public._add_xp(p.id, 100);
-      insert into public.credit_events (uid, delta, kind, note) values (p.id, day_bonus, 'daily_runs', 'day ' || d);
-    end if;
-  end if;
-  return jsonb_build_object('ok', true, 'credited', credited, 'bonus', bonus, 'day_runs', day_runs, 'day_bonus', day_bonus,
-    'balance', public._balance(p.id), 'box_runs', box_runs, 'free_box', free_box,
-    'streak', v_streak, 'streak_bonus', streak_bonus, 'streak_box', streak_box, 'ref_box', ref_box, 'ref_name', ref_name,
-    'pass_runs', v_pass, 'xp', v_xp);
+  return res;
 end $$;
 
 -- Is this recording another player's, stretched or squeezed? Forty points
@@ -1733,6 +1719,7 @@ declare
   dx float8; dz float8; v float8; vmax float8 := 0; boost integer := 0; tog integer := 0;
   s integer; prev integer := -1; ax float8; az float8; hi integer := 0; flags text[] := '{}';
   j integer; fr integer; bi integer; best float8; cx float8; cz float8; hw float8;
+  side float8; miss boolean := false;
   bad constant text := 'The run''s recording doesn''t match the time, so it can''t go on the leaderboard.';
 begin
   if p_samples is null or length(p_samples) < 16 then
@@ -1788,9 +1775,12 @@ begin
     end if;
     if p_time_ms < r.floor_ms then return jsonb_build_object('ok', false, 'error', 'That time is faster than the map allows.'); end if;
     -- the run passes every checkpoint along the road, in order (real runs
-    -- come within 15 m of the road's edge at every one; 25 is allowed)
+    -- come within 15 m of the road's edge at every one; 25 is allowed).
+    -- A map with its own cp_side (stacked hairpins, where 25 m reaches the
+    -- next leg of the road) allows only that much, and forgives one missed
+    -- checkpoint as the game does, but never two in a row.
     if r.cps is not null then
-      fr := 1;
+      fr := 1; side := coalesce(r.cp_side, 25);
       for j in 0..(array_length(r.cps, 1) / 3 - 1) loop
         cx := r.cps[j * 3 + 1]; cz := r.cps[j * 3 + 2]; hw := r.cps[j * 3 + 3];
         best := 1e9; bi := fr;
@@ -1799,10 +1789,14 @@ begin
           v := sqrt((a[k + 1] - cx) ^ 2 + (a[k + 3] - cz) ^ 2);
           if v < best then best := v; bi := i; end if;
         end loop;
-        if best - hw > 25 then
-          return jsonb_build_object('ok', false, 'error', 'The run''s recording doesn''t follow the road, so it can''t go on the leaderboard.');
+        if best - hw > side then
+          if r.cp_side is null or miss then
+            return jsonb_build_object('ok', false, 'error', 'The run''s recording doesn''t follow the road, so it can''t go on the leaderboard.');
+          end if;
+          miss := true;
+        else
+          miss := false; fr := bi;
         end if;
-        fr := bi;
       end loop;
     end if;
     if r.ref_ms is not null and p_time_ms < r.ref_ms * 0.9 then flags := array_append(flags, 'fast'); end if;
@@ -1813,18 +1807,21 @@ end $$;
 -- A best only ever gets faster, and only from a finished, counted run
 -- ticket with a recording that checks out (_ghost_check). Anything unusual
 -- about it is noted for the admin. Returns {improved:false, serverMs} when
--- the server already holds a faster (or equal) run.
+-- the server already holds a faster (or equal) run, else {improved:true,
+-- medals, medal_credits}: the medals this time newly earned (see
+-- _medals_award; an empty list on a map without them) and what they paid.
 drop function if exists public.submit_best(text, integer, text);
 drop function if exists public.submit_best(text, integer, text, smallint);
 create or replace function public.submit_best(p_course text, p_time_ms integer, p_samples text, p_v smallint, p_run uuid) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare p public.profiles := public._player(); cur integer; r public.runs; g jsonb; flags text[]; top integer;
+declare p public.profiles := public._player(); cur integer; r public.runs; g jsonb; flags text[]; top integer; md jsonb;
 begin
   if coalesce(p_course, '') !~ '^[a-z0-9]{1,16}$' or p_time_ms is null or p_time_ms <= 0 or p_time_ms >= 600000 then
     raise exception 'bad time' using errcode = '22023';
   end if;
+  if public._map_closed(p_course) then raise exception 'That map isn''t open yet.' using errcode = 'P0001'; end if;
   select * into r from public.runs where id = p_run and uid = p.id for update;
-  if not found or r.course_id <> p_course or r.status <> 'done' or not r.counted or r.best_used
+  if not found or r.course_id <> p_course or r.status <> 'done' or not r.counted or r.best_used or r.partial
      or r.time_ms <> p_time_ms or r.ended_at < now() - interval '10 minutes' then
     raise exception 'This time isn''t from a finished run on this map.' using errcode = 'P0001';
   end if;
@@ -1881,7 +1878,9 @@ begin
     delete from public.rival_events where id in (select id from public.rival_events where at < now() - interval '14 days' limit 200);
     perform public._add_xp(p.id, 25);           -- a personal best: 25 XP
   end if;
-  return jsonb_build_object('improved', true);
+  -- medals: every target time this best reaches and the player didn't hold yet
+  md := public._medals_award(p.id, p_course, p_time_ms);
+  return jsonb_build_object('improved', true, 'medals', md -> 'medals', 'medal_credits', md -> 'credits');
 end $$;
 
 -- Account limits: each computer may create 5 accounts, each network 30 an
@@ -1977,14 +1976,14 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
--- a player's counted finishes today (the day turns at midnight Pacific)
+-- a player's counted runs today (the day turns at midnight Pacific); never a run on a player's own track
 create or replace function public._day_runs(p_uid uuid) returns integer
 language sql stable security definer set search_path = public, pg_temp as $$
   select count(*)::int from public.runs
   where uid = p_uid and counted and course_id !~ '^u[0-9]+$'
     and ended_at >= ((now() at time zone 'America/Los_Angeles')::date)::timestamp at time zone 'America/Los_Angeles'
 $$;
--- the daily challenge for the calling player: finishes today, and whether today's 300 is paid
+-- the daily challenge for the calling player: counted runs today (finished, or given up after most of the road), and whether today's 300 is paid
 create or replace function public.my_day() returns jsonb
 language plpgsql stable security definer set search_path = public, pg_temp as $$
 declare p public.profiles := public._player(); d text := to_char(now() at time zone 'America/Los_Angeles', 'YYYYMMDD');
@@ -1993,7 +1992,9 @@ begin
     'paid', exists (select 1 from public.credit_events where uid = p.id and kind = 'daily_runs' and note = 'day ' || d),
     'streak', coalesce((select case when public._streak_alive(g.streak_day, d) then g.streak else 0 end from public.garage g where g.uid = p.id), 0),
     'today', coalesce((select g.streak_day = d from public.garage g where g.uid = p.id), false),
-    'best', coalesce((select g.best_streak from public.garage g where g.uid = p.id), 0));
+    'best', coalesce((select g.best_streak from public.garage g where g.uid = p.id), 0),
+    -- (the share of the road after which a run given up still counts, in percent; null: switched off)
+    'partial', case when (public._partial_rule() ->> 'on')::boolean then (public._partial_rule() ->> 'pct')::numeric end);
 end $$;
 
 -- other players' credit balances, for their profile card, trophy room and
@@ -2311,7 +2312,10 @@ end $$;
 -- boost trails, wheels, titles and profile icons, all owned in `inventory`
 -- (duplicates count up) and sellable for credits; and hue packs, which go
 -- straight onto the colour list and can't be sold. A box costs 100 credits
--- (or a free box, one per 50 counted finishes). The server rolls everything.
+-- (or a free box: one per 50 counted runs, and from Season 5 one for the
+-- day's first counted run). The server rolls everything.
+-- From Season 5 some items are EARNED, not found (source 'earned'): they
+-- never come out of a box and can't be sold or auctioned (earned_check).
 --
 -- One box, rolled 0-100:
 --   0-10 splits into two new boxes (only three times deep: at most 8
@@ -2550,6 +2554,8 @@ begin
   if not found then raise exception 'That can''t be sold.' using errcode = 'P0001'; end if;
   -- (bought with money: selling it and then refunding the payment kept the credits)
   if it.source = 'money' then raise exception 'Items bought in the shop can''t be sold.' using errcode = 'P0001'; end if;
+  -- (earned: it says what its owner did, so it stays with them)
+  if it.source = 'earned' then raise exception 'That was earned: it can''t be sold.' using errcode = 'P0001'; end if;
   perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
   select count into have from public.inventory where uid = p.id and item = p_item for update;
   if coalesce(have, 0) < n then raise exception 'You don''t have that many to sell.' using errcode = 'P0001'; end if;
@@ -2937,6 +2943,8 @@ alter table public.items drop constraint if exists items_kind_check;
 alter table public.items add constraint items_kind_check
   check (kind in ('car', 'decal', 'anim', 'cel', 'boost', 'wheel', 'title', 'icon', 'finish'));
 alter table public.items add column if not exists source text not null default 'box';
+-- (a shop price of its own: the Season 5 specials; null means the kind's price)
+alter table public.items add column if not exists price integer;
 insert into public.items (id, kind, name, sell, source) values
   ('finish:matte', 'finish', 'Matte', 400, 'shop'), ('finish:satin', 'finish', 'Satin', 400, 'shop'),
   ('finish:metallic', 'finish', 'Metallic', 400, 'shop'), ('finish:pearl', 'finish', 'Pearl', 400, 'shop'),
@@ -2947,22 +2955,34 @@ insert into public.items (id, kind, name, sell, source) values
 on conflict (id) do update set kind = excluded.kind, name = excluded.name, sell = excluded.sell, source = excluded.source;
 
 alter table public.garage add column if not exists pass_season text;
+alter table public.garage add column if not exists box_day text;            -- the day (YYYYMMDD, Pacific) its daily box was given
 alter table public.garage add column if not exists pass_runs integer not null default 0;
 
 -- The daily shop: six items a day (Pacific), the same for everyone, at a
 -- fixed price. Every price is far above what the item sells back for.
 create or replace function public._shop_price(p_kind text) returns integer
 language sql immutable as $$
-  select case p_kind when 'car' then 12000 when 'finish' then 6000 when 'anim' then 5000 when 'decal' then 2500 when 'wheel' then 2500
-    when 'cel' then 2500 when 'boost' then 1500 when 'title' then 1000 when 'icon' then 1000 end
+  select case p_kind when 'car' then 12000 when 'finish' then 6000 when 'anim' then 5000 when 'decal' then 2000 when 'wheel' then 2000
+    when 'cel' then 1500 when 'boost' then 1000 when 'title' then 500 when 'icon' then 500 end
 $$;
-/** today's six (p_day 'YYYYMMDD', or null for today): a car, a paint finish, an animated decal,
- *  a decal or wheels, a celebration or boost, and a title or icon */
+-- (Season 5's economy pass: the small things came down, decals and wheels
+-- 2 500 to 2 000, celebrations 2 500 to 1 500, boosts 1 500 to 1 000, titles
+-- and icons 1 000 to 500, so a player with a few days' credits can choose
+-- something; cars, paints and animated decals stay where they were.)
+/** what one item costs in the shop: its own price if it has one */
+create or replace function public._item_price(p_item text) returns integer
+language sql stable security definer set search_path = public, pg_temp as $$
+  select coalesce(i.price, public._shop_price(i.kind)) from public.items i where i.id = p_item
+$$;
+/** today's seven (p_day 'YYYYMMDD', or null for today): a car, a paint finish, an animated decal,
+ *  a decal or wheels, a celebration or boost, a title or icon, and one of the
+ *  season's shop-only specials (while there are any) */
 create or replace function public._shop_items(p_day text) returns text[]
 language sql stable security definer set search_path = public, pg_temp as $$
   with d as (select coalesce(p_day, to_char(now() at time zone 'America/Los_Angeles', 'YYYYMMDD')) as day),
   slots(n, kinds, src) as (values (1, array['car'], 'box'), (2, array['finish'], 'shop'), (3, array['anim'], 'box'),
-    (4, array['decal', 'wheel'], 'box'), (5, array['cel', 'boost'], 'box'), (6, array['title', 'icon'], 'box'))
+    (4, array['decal', 'wheel'], 'box'), (5, array['cel', 'boost'], 'box'), (6, array['title', 'icon'], 'box'),
+    (7, array['decal', 'anim', 'wheel', 'cel', 'boost', 'title', 'icon', 'car'], 'shop'))
   select array_agg(pick order by n) from (
     select s.n, (select i.id from public.items i, d where i.kind = any(s.kinds) and i.source = s.src
                  order by md5(d.day || ':' || s.n || ':' || i.id) limit 1) as pick
@@ -2976,7 +2996,7 @@ begin
   return jsonb_build_object(
     'day', to_char(now() at time zone 'America/Los_Angeles', 'YYYYMMDD'),
     'ends', (extract(epoch from (((now() at time zone 'America/Los_Angeles')::date + 1)::timestamp at time zone 'America/Los_Angeles')) * 1000)::bigint,
-    'items', coalesce((select jsonb_agg(jsonb_build_object('item', i.id, 'kind', i.kind, 'name', i.name, 'price', public._shop_price(i.kind),
+    'items', coalesce((select jsonb_agg(jsonb_build_object('item', i.id, 'kind', i.kind, 'name', i.name, 'price', public._item_price(i.id),
         'owned', exists (select 1 from public.inventory v where v.uid = p.id and v.item = i.id and v.count > 0)) order by t.n)
       from unnest(public._shop_items(null)) with ordinality t(id, n) join public.items i on i.id = t.id), '[]'::jsonb));
 end $$;
@@ -2989,7 +3009,7 @@ begin
     raise exception 'That isn''t in the shop today.' using errcode = 'P0001';
   end if;
   select * into it from public.items where id = p_item;
-  price := public._shop_price(it.kind);
+  price := public._item_price(it.id);
   perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
   perform pg_advisory_xact_lock(hashtext('item:' || it.id));
   if public._item_left(it.id) <= 0 then
@@ -3010,9 +3030,15 @@ begin
   return jsonb_build_object('ok', true, 'item', it.id, 'price', price, 'balance', public._balance(p.id));
 end $$;
 
--- The Race Pass: 30 tiers, one for every 25 counted finishes this season.
--- The free track pays credits, and a box every 5th tier; Pass+ (bought once
--- a season with credits) pays a box every tier and the pass-only rewards.
+-- The Race Pass: 50 tiers of counted runs this season. Up to Season 4 every
+-- tier was 25 runs (1 250 for the pass), and most players saw two or three
+-- tiers of it. From Season 5 the pace rises ("steps"): 10 runs a tier to
+-- tier 10, 20 a tier to tier 30, 30 a tier to tier 50 (1 100 in all), so a
+-- few sittings reach the first rewards and the top still takes a season.
+-- No tier needs more runs than it did, so nobody's tier ever went down.
+-- The free track pays credits (100, then 150 from tier 11 and 250 from tier
+-- 31), boxes and seven items; Pass+ (bought once a season with credits) pays
+-- a box every tier and the pass-only rewards.
 -- A season's pass is told apart by how many seasons have closed.
 create table if not exists public.pass_claims (
   uid uuid not null,
@@ -3028,14 +3054,75 @@ create or replace function public._pass_season() returns text
 language sql stable security definer set search_path = public, pg_temp as $$
   select 'P' || (select count(*) from public.season_awards where season like 'final:%')
 $$;
+/** Is this pass Season 5's (its rewards, its pace)? */
+-- Season 5 has begun AND Season 4 is closed: the same moment the pass starts
+-- again from nothing (_pass_season counts the closed seasons). So a pass that
+-- is running when this file is run keeps the pace and the rewards it started
+-- with, and nobody's tier moves. (plpgsql: _season_now comes later in the file)
+create or replace function public._pass_stepped() returns boolean
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+  return public._season_now() >= 5 and (select count(*) from public.season_awards where season like 'final:%') >= 4;
+end $$;
+-- steps: [up to tier, runs a tier]. Up to Season 4 every tier took 25 counted
+-- runs; from Season 5 the first ten take 10, the next twenty 20, the last
+-- twenty 30. perTier is the old pace: the scale of the numbers a page from
+-- before Season 5 is given (_pass_old).
 create or replace function public._pass_rules() returns jsonb
-language sql immutable as $$
-  select '{"tiers": 50, "perTier": 25, "price": 30000, "tierPrice": 2500}'::jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  select jsonb_build_object('tiers', 50, 'perTier', 25, 'price', 30000, 'tierPrice', 2500, 'steps',
+    case when public._pass_stepped() then '[[10, 10], [30, 20], [50, 30]]'::jsonb else '[[50, 25]]'::jsonb end)
 $$;
-/** what a tier pays on a track: {credits}, {boxes} or {item} */
-create or replace function public._pass_reward(p_plus boolean, p_tier integer) returns jsonb
+/** the counted runs that reach a tier, by a list of steps */
+create or replace function public._pass_need_of(p_steps jsonb, p_tier integer) returns integer
 language sql immutable as $$
-  select case when not p_plus then
+  select coalesce(sum(x.per * greatest(0, least(coalesce(p_tier, 0), x.upto) - x.prev)), 0)::integer
+  from (select (e ->> 0)::integer as upto, (e ->> 1)::integer as per,
+               coalesce(lag((e ->> 0)::integer) over (order by ord), 0) as prev
+        from jsonb_array_elements(p_steps) with ordinality s(e, ord)) x
+$$;
+/** the counted runs that reach a tier */
+create or replace function public._pass_need(p_tier integer) returns integer
+language sql stable security definer set search_path = public, pg_temp as $$
+  select public._pass_need_of(public._pass_rules() -> 'steps', p_tier)
+$$;
+/** the tier a number of counted runs has reached */
+create or replace function public._pass_tier(p_runs integer) returns integer
+language sql stable security definer set search_path = public, pg_temp as $$
+  select coalesce(max(t), 0)::integer
+  from (select public._pass_rules() as r) q, generate_series(0, (q.r ->> 'tiers')::integer) t
+  where public._pass_need_of(q.r -> 'steps', t) <= coalesce(p_runs, 0)
+$$;
+/** counted runs as a page from before Season 5 reads them: on the scale of 25 a tier */
+-- That page works the tier out as runs / 25 and the line under it as
+-- runs - tier * 25 "of 25" (my_pass's runs and perTier, a finish's pass_runs).
+-- So it is given the tier's 25 runs filled as far as the real tier is: its
+-- tier, its bar and its "tier reached" message are right whatever the tiers'
+-- real sizes. At 25 a tier this is the number of runs itself. The real count
+-- goes out beside it (my_pass 'done', a finish's 'pass_done').
+create or replace function public._pass_old(p_runs integer) returns integer
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare R jsonb := public._pass_rules(); top integer := (R ->> 'tiers')::integer; per integer := (R ->> 'perTier')::integer;
+  t integer; a integer; n integer;
+begin
+  if p_runs is null then return null; end if;
+  t := public._pass_tier(p_runs);
+  a := public._pass_need_of(R -> 'steps', t);
+  if t >= top then return top * per + (p_runs - a); end if;
+  n := public._pass_need_of(R -> 'steps', t + 1) - a;
+  return t * per + (greatest(0, p_runs - a) * per) / n;
+end $$;
+/** what a tier pays on a track: {credits}, {boxes} or {item} */
+-- (two tables: the pass as it was up to Season 4, and Season 5's, with the
+-- season's own items on both tracks. A season still running when this file
+-- is run again keeps the table it started with.)
+create or replace function public._pass_reward(p_plus boolean, p_tier integer) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+  -- (Season 5's table once Season 4 is closed as well: in the moment between
+  -- 8:30 and the close, a Season 4 pass still pays from its own table)
+  return case when not public._pass_stepped() then
+    case when not p_plus then
       case p_tier when 25 then '{"item": "title:grinder"}'::jsonb when 50 then '{"item": "icon:pass-medal"}'::jsonb
         else case when p_tier % 5 = 0 then '{"boxes": 1}'::jsonb else '{"credits": 100}'::jsonb end end
     else case p_tier when 1 then '{"item": "title:pass-holder"}'::jsonb when 8 then '{"item": "icon:pass-bolt"}'::jsonb
@@ -3044,7 +3131,22 @@ language sql immutable as $$
       when 35 then '{"item": "finish:frost"}'::jsonb when 40 then '{"item": "title:unstoppable"}'::jsonb
       when 45 then '{"item": "icon:pass-wing"}'::jsonb when 50 then '{"item": "finish:aurora"}'::jsonb
       else case when p_tier % 10 = 0 then '{"boxes": 3}'::jsonb else '{"boxes": 1}'::jsonb end end end
-$$;
+  else
+    case when not p_plus then
+      case p_tier when 3 then '{"item": "icon:s5-milestone"}'::jsonb when 10 then '{"item": "title:road-tripper"}'::jsonb
+        when 20 then '{"item": "decal:crater"}'::jsonb when 25 then '{"item": "title:grinder"}'::jsonb
+        when 30 then '{"item": "wheel:compass"}'::jsonb when 40 then '{"item": "boost:ember"}'::jsonb
+        when 50 then '{"item": "icon:pass-medal"}'::jsonb
+        else case when p_tier in (1, 5, 15, 35, 45) then '{"boxes": 1}'::jsonb
+          else jsonb_build_object('credits', case when p_tier <= 10 then 100 when p_tier <= 30 then 150 else 250 end) end end
+    else case p_tier when 1 then '{"item": "title:grand-tourer"}'::jsonb when 8 then '{"item": "icon:s5-compass"}'::jsonb
+      when 15 then '{"item": "finish:neon"}'::jsonb when 22 then '{"item": "decal:arch"}'::jsonb
+      when 26 then '{"item": "title:road-scholar"}'::jsonb when 30 then '{"item": "finish:chrome"}'::jsonb
+      when 35 then '{"item": "cel:clearing"}'::jsonb when 40 then '{"item": "anim:blackice"}'::jsonb
+      when 45 then '{"item": "icon:pass-wing"}'::jsonb when 50 then '{"item": "finish:aurora"}'::jsonb
+      else case when p_tier % 10 = 0 then '{"boxes": 3}'::jsonb else '{"boxes": 1}'::jsonb end end end
+  end;
+end $$;
 /** the calling player's pass */
 create or replace function public.my_pass() returns jsonb
 language plpgsql stable security definer set search_path = public, pg_temp as $$
@@ -3053,9 +3155,14 @@ declare p public.profiles := public._player(); s text := public._pass_season(); 
 begin
   select case when pass_season = s then pass_runs else 0 end into runs from public.garage where uid = p.id;
   select * into c from public.pass_claims where uid = p.id and season = s;
-  return jsonb_build_object('season', s, 'runs', coalesce(runs, 0), 'tiers', R -> 'tiers', 'perTier', R -> 'perTier', 'price', R -> 'price',
+  -- (done: the counted runs; marks: the runs that reach tier 1, 2, 3...
+  --  runs and perTier are for a page from before Season 5, which knows neither
+  --  and takes every tier for 25 runs: see _pass_old)
+  return jsonb_build_object('season', s, 'runs', public._pass_old(coalesce(runs, 0)), 'done', coalesce(runs, 0),
+    'tiers', R -> 'tiers', 'price', R -> 'price', 'perTier', R -> 'perTier',
+    'marks', (select jsonb_agg(public._pass_need_of(R -> 'steps', t) order by t) from generate_series(1, (R ->> 'tiers')::int) t),
     'tierPrice', R -> 'tierPrice',
-    'tier', least((R ->> 'tiers')::int, coalesce(runs, 0) / (R ->> 'perTier')::int),
+    'tier', public._pass_tier(coalesce(runs, 0)),
     'plus', coalesce(c.plus, false), 'free_upto', coalesce(c.free_upto, 0), 'plus_upto', coalesce(c.plus_upto, 0),
     'free_got', to_jsonb(coalesce(c.free_got, '{}')), 'plus_got', to_jsonb(coalesce(c.plus_got, '{}')),
     'rewards', (select jsonb_agg(jsonb_build_object('tier', t, 'free', public._pass_reward(false, t), 'plus', public._pass_reward(true, t)) order by t)
@@ -3083,7 +3190,7 @@ declare p public.profiles := public._player(); s text := public._pass_season(); 
 begin
   perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
   select case when pass_season = s then pass_runs else 0 end into runs from public.garage where uid = p.id;
-  tier := least((R ->> 'tiers')::int, coalesce(runs, 0) / (R ->> 'perTier')::int);
+  tier := public._pass_tier(coalesce(runs, 0));
   insert into public.pass_claims (uid, season) values (p.id, s) on conflict do nothing;
   select * into c from public.pass_claims where uid = p.id and season = s for update;
   for t in c.free_upto + 1 .. tier loop
@@ -3112,7 +3219,7 @@ declare p public.profiles := public._player(); s text := public._pass_season(); 
 begin
   perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
   select case when pass_season = s then pass_runs else 0 end into runs from public.garage where uid = p.id;
-  tier := least((R ->> 'tiers')::int, coalesce(runs, 0) / (R ->> 'perTier')::int);
+  tier := public._pass_tier(coalesce(runs, 0));
   if p_tier is null or p_tier < 1 or p_tier > tier then raise exception 'You haven''t reached that tier yet.' using errcode = 'P0001'; end if;
   insert into public.pass_claims (uid, season) values (p.id, s) on conflict do nothing;
   select * into c from public.pass_claims where uid = p.id and season = s for update;
@@ -3144,6 +3251,384 @@ begin
   return jsonb_build_object('ok', true, 'balance', public._balance(p.id));
 end $$;
 /** the admin: how the shop and the pass are doing */
+-- ================================= season maps that open by the clock, medals
+-- Up to Season 4 every map's layout was written into the game's public
+-- file, so anything not released yet could be read there. From Season 5 a
+-- season's maps are rows of season_maps and the game asks for them:
+--   * a map whose time has come is handed over whole (its name and data);
+--   * one still closed is an id, its section, its place and its opening
+--     time: enough for an "Opens Tuesday" card and nothing else;
+--   * runs, times and hidden runs on a closed map are refused (start_run,
+--     finish_run, submit_best, hide_run, and the run history drops them).
+-- A map with no row in season_maps (every map up to Season 4, the dailies,
+-- the Pot map, players' tracks) is not touched by any of this.
+
+-- The season now running: one more than the seasons closed (close_season),
+-- the same count the Race Pass goes by; or a later one whose first section's
+-- opening time has come (so a season begins by the clock, at 8:30 on its
+-- day, with nobody at the SQL Editor: the season before is then closed by
+-- _season_roll, a moment later). settings 'season' = {"n": 5} says
+-- otherwise.
+create or replace function public._season_now() returns integer
+language sql stable security definer set search_path = public, pg_temp as $$
+  select coalesce(
+    (select (value ->> 'n')::integer from public.settings where key = 'season' and value ->> 'n' ~ '^[0-9]{1,4}$'),
+    greatest((select count(*)::integer + 1 from public.season_awards where season like 'final:%'),
+             coalesce((select max(m.season) from public.season_maps m where m.opens_at <= now()), 0)))
+$$;
+-- Is this a season map that players can't have yet? No opening time, an
+-- opening time still to come, or a season that hasn't begun.
+create or replace function public._map_closed(p_course text) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (select 1 from public.season_maps m where m.id = p_course
+                 and (m.opens_at is null or m.opens_at > now() or m.season > public._season_now()))
+$$;
+
+-- ---- a season ends when the next one begins
+-- Is a season waiting to be closed? (one cheap look: start_run and
+-- touch_device ask it every time)
+create or replace function public._season_due() returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select (public._season_now() >= 5 and not exists (select 1 from public.season_awards where season = 'final:Season 4'))
+      or exists (select 1 from public.season_maps m where m.season >= 5 and m.season < public._season_now()
+                 and not exists (select 1 from public.season_awards a where a.season = 'final:Season ' || m.season))
+$$;
+/**
+ * Closes every season that is over and not closed yet, each once: Season 4
+ * (the last whose maps were in the game's own file: its ids and names are
+ * here) as soon as Season 5 has begun, and from then on any season whose
+ * maps are rows of season_maps as soon as a later one has begun. "Begun" is
+ * _season_now(): the next season's first opening time has come, or settings
+ * 'season' says so. So this file can be run days before a release and
+ * closes nothing; at 8:30 on the day the first run or sign-in closes the
+ * old season (start_run and touch_device call this), and running this file,
+ * or `select public._season_roll();` in the SQL Editor, does the same.
+ * Answers the labels it closed. A season already closed is never touched.
+ */
+create or replace function public._season_roll() returns text[]
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare done text[] := '{}'; n integer; ids text[]; names text[];
+begin
+  if not public._season_due() then return done; end if;
+  perform pg_advisory_xact_lock(hashtext('season_roll'));
+  if public._season_now() >= 5 and not exists (select 1 from public.season_awards where season = 'final:Season 4') then
+    perform public.close_season('Season 4', array['s5c1', 's5c2', 's5c3', 's5c4', 's5c5', 's5c6', 's5c7', 's5c8',
+      's5c9', 's5c10', 's5c11', 's5c12', 's5c13', 's5c14', 's5c15', 's5c16'],
+      array['Fifth Avenue', 'Brooklyn Bridge', 'Central Park', 'Liberty', U&'Champs-\00C9lys\00E9es', 'Tour Eiffel', 'Montmartre', 'Louvre',
+      'Westminster', 'Tower Bridge', 'The City', 'Piccadilly', 'Shibuya', 'Rainbow Bridge', 'Asakusa', 'Shuto Expressway']);
+    done := array_append(done, 'Season 4');
+  end if;
+  for n in select distinct m.season::integer from public.season_maps m where m.season >= 5 order by 1 loop
+    exit when n >= public._season_now();
+    continue when exists (select 1 from public.season_awards where season = 'final:Season ' || n);
+    select array_agg(m.id order by m.section, m.pos, m.id), array_agg(m.name order by m.section, m.pos, m.id) into ids, names
+      from public.season_maps m where m.season = n;
+    perform public.close_season('Season ' || n, ids, names);
+    done := array_append(done, 'Season ' || n);
+  end loop;
+  return done;
+end $$;
+-- (from a player's own call: whatever goes wrong here must never stop a run or a sign-in)
+create or replace function public._season_roll_quiet() returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if public._season_due() then
+    begin
+      perform public._season_roll();
+    exception when others then
+      raise warning 'The season could not be closed: %', sqlerrm;
+    end;
+  end if;
+end $$;
+
+-- ---- Storm Royale's day
+-- The mode has no server side of its own (rooms are Realtime channels), so
+-- the game shows it only when season_maps() says so:
+--   settings 'royale' = {"on": true}              open now
+--                       {"day": "2027-01-08"}     opens at 8:30 AM Pacific that day, by itself
+--                       {"opens_at": 1799425800000}   the same, as a moment in milliseconds
+--                       {"on": false}, or no row  closed
+-- Answers {on, opens_at}: opens_at (ms) only for a moment still to come, so
+-- the game can open the card by the clock without asking again.
+create or replace function public._royale() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare v jsonb := (select value from public.settings where key = 'royale' and jsonb_typeof(value) = 'object'); t timestamptz := null;
+begin
+  if v is null then return jsonb_build_object('on', false, 'opens_at', null); end if;
+  if jsonb_typeof(v -> 'on') = 'boolean' then return jsonb_build_object('on', (v ->> 'on')::boolean, 'opens_at', null); end if;
+  begin
+    if v ->> 'day' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then t := ((v ->> 'day')::date + time '08:30') at time zone 'America/Los_Angeles';
+    elsif v ->> 'opens_at' ~ '^[0-9]{10,15}$' then t := to_timestamp((v ->> 'opens_at')::numeric / 1000);
+    end if;
+  exception when others then t := null;
+  end;
+  if t is null then return jsonb_build_object('on', false, 'opens_at', null); end if;
+  return jsonb_build_object('on', t <= now(), 'opens_at', case when t > now() then (extract(epoch from t) * 1000)::bigint end);
+end $$;
+
+-- For the game: the maps of the season now running, in order.
+--   {season, now, preview, royale: {on, opens_at}, maps: [
+--     {id, section, pos, opens_at, open: true, name, data},     an open map
+--     {id, section, pos, opens_at, open: false}]}               a closed one
+-- (now and opens_at are milliseconds; opens_at is null while no date is set.)
+-- With a valid admin token (the private preview) every map comes whole,
+-- open or not, and p_season picks another season (the next one, before it
+-- begins). Without one p_season is ignored.
+create or replace function public.season_maps(p_season integer default null) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare adm boolean := public.is_admin(); s integer := public._season_now(); p public.profiles;
+begin
+  if adm then s := coalesce(p_season, s);
+  else p := public._player();
+  end if;
+  return jsonb_build_object('season', s, 'now', (extract(epoch from now()) * 1000)::bigint, 'preview', adm,
+    'royale', public._royale(),
+    'maps', coalesce((
+      select jsonb_agg(
+        jsonb_build_object('id', m.id, 'section', m.section, 'pos', m.pos,
+          'opens_at', (extract(epoch from m.opens_at) * 1000)::bigint, 'open', not public._map_closed(m.id))
+        || case when adm or not public._map_closed(m.id) then jsonb_build_object('name', m.name, 'data', m.data) else '{}'::jsonb end
+        order by m.section, m.pos, m.id)
+      from public.season_maps m where m.season = s), '[]'::jsonb));
+end $$;
+
+-- When a season's sections open. Run it yourself in Supabase > SQL Editor
+-- (no player, browser or admin page can call it):
+--   select * from public.set_season_opening(5, date '2027-01-04');
+-- The first section opens at 8:30 AM Pacific on that day and each later
+-- section at 8:30 on the next school day (Monday to Friday). It answers
+-- with what it set. A null date takes the opening times away again (the
+-- season's maps are closed until a date is set).
+-- THE DATE IS WHAT BEGINS THE SEASON: when the first section's time comes
+-- the season before is closed (_season_roll) and this one is the season.
+-- Until that minute the date can be moved or taken away freely.
+create or replace function public.set_season_opening(p_season integer, p_first date)
+returns table (section_no integer, map_count integer, opens_pacific text)
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare d date := p_first; k integer; t timestamptz;
+begin
+  if not exists (select 1 from public.season_maps m where m.season = p_season) then
+    raise exception 'Season % has no maps in season_maps yet.', p_season using errcode = 'P0001';
+  end if;
+  if d is not null and extract(isodow from d) > 5 then
+    raise exception '% is a % and the game is closed at weekends: pick a Monday to Friday.', d, btrim(to_char(d, 'Day')) using errcode = 'P0001';
+  end if;
+  -- (a season begins when its first section's time comes, and the season
+  -- before is closed for good in that moment: never by a slip of the date)
+  if d is not null and p_season > public._season_now() and (d + time '08:30') at time zone 'America/Los_Angeles' <= now() then
+    raise exception '8:30 on % has already passed: that would begin Season % this minute and close the season now running. Pick a day still to come.', d, p_season using errcode = 'P0001';
+  end if;
+  for k in select distinct m.section::integer from public.season_maps m where m.season = p_season order by 1 loop
+    t := case when d is null then null else (d + time '08:30') at time zone 'America/Los_Angeles' end;
+    update public.season_maps m set opens_at = t where m.season = p_season and m.section = k;
+    get diagnostics map_count = row_count;
+    section_no := k;
+    opens_pacific := coalesce(to_char(t at time zone 'America/Los_Angeles', 'Dy YYYY-MM-DD HH24:MI'), 'no date: closed');
+    return next;
+    if d is not null then
+      d := d + 1;
+      while extract(isodow from d) > 5 loop d := d + 1; end loop;
+    end if;
+  end loop;
+end $$;
+
+-- ---- medals
+-- Every map with target times gives up to four medals: bronze, silver, gold
+-- and a hidden one above gold ("ace"), which a player only hears of by
+-- earning it. A new best (submit_best) earns every tier its time reaches
+-- that the player doesn't hold yet, and each pays credits once: 50, 100,
+-- 200, 400. Only on the maps of the season now running (an old season's
+-- maps aren't in the game any more, so only a script could be driving them).
+--
+-- What happens to a medal when its time goes: the medal goes with it,
+-- however the time went (the trigger on bests below), so no medal ever
+-- stands on a time that isn't there.
+--   * the player's own reset, or a plain delete on the admin page: the
+--     credits stay, and earning that medal again pays nothing more;
+--   * the admin's "remove time" on a flagged run (admin_remove_best): the
+--     credits those medals paid are taken back; a medal earned again
+--     honestly pays again;
+--   * a ban hides the player's times, and their medals with them (they count
+--     for nothing on boards and profiles); an unban brings both back.
+create or replace function public._medal_name(p_tier integer) returns text
+language sql immutable as $$ select (array['bronze', 'silver', 'gold', 'ace'])[p_tier] $$;
+create or replace function public._medal_credits(p_tier integer) returns integer
+language sql immutable as $$ select (array[50, 100, 200, 400])[p_tier] $$;
+-- the best tier a time reaches on a map (0: none, or the map has no medals)
+create or replace function public._medal_tier(p_course text, p_ms integer) returns integer
+language sql stable security definer set search_path = public, pg_temp as $$
+  select coalesce((select greatest(
+      case when p_ms <= r.bronze_ms then 1 else 0 end, case when p_ms <= r.silver_ms then 2 else 0 end,
+      case when p_ms <= r.gold_ms then 3 else 0 end, case when p_ms <= r.ace_ms then 4 else 0 end)
+    from public.course_rules r where r.course_id = p_course), 0)
+$$;
+-- Gives a player the medals a time of theirs has earned and pays for the
+-- ones never paid before. Returns {medals: the tiers newly held, lowest
+-- first, credits: paid now}. "Paid before" is read from the credits ledger
+-- ('medal' lines less 'medal_back' lines for that map and tier), so a medal
+-- lost in a reset and earned again is not paid twice.
+create or replace function public._medals_award(p_uid uuid, p_course text, p_ms integer) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare r public.course_rules; top integer; k integer; nm text; got text[] := '{}'; paid integer := 0;
+begin
+  if p_uid is null or p_course is null or p_ms is null or not (p_course = any(public._season_maps())) then
+    return jsonb_build_object('medals', '[]'::jsonb, 'credits', 0);
+  end if;
+  top := public._medal_tier(p_course, p_ms);
+  if top = 0 then return jsonb_build_object('medals', '[]'::jsonb, 'credits', 0); end if;
+  select * into r from public.course_rules where course_id = p_course;
+  perform pg_advisory_xact_lock(hashtext('credits:' || p_uid::text));
+  for k in 1 .. top loop
+    if (array[r.bronze_ms, r.silver_ms, r.gold_ms, r.ace_ms])[k] is null then continue; end if;
+    insert into public.medals (uid, course_id, tier, time_ms) values (p_uid, p_course, k, p_ms)
+      on conflict (uid, course_id, tier) do nothing;
+    if not found then continue; end if;
+    nm := public._medal_name(k);
+    got := array_append(got, nm);
+    if coalesce((select sum(delta) from public.credit_events where uid = p_uid and kind in ('medal', 'medal_back')
+                 and note = 'map ' || p_course || ' ' || nm), 0) <= 0 then
+      insert into public.credit_events (uid, delta, kind, note) values (p_uid, public._medal_credits(k), 'medal', 'map ' || p_course || ' ' || nm);
+      paid := paid + public._medal_credits(k);
+    end if;
+  end loop;
+  return jsonb_build_object('medals', to_jsonb(got), 'credits', paid);
+end $$;
+-- A time removed for cheating: its medals go and what they paid comes back
+-- off. Returns the credits taken back.
+create or replace function public._medals_take_back(p_uid uuid, p_course text) returns integer
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare k integer; nm text; s numeric; tot integer := 0;
+begin
+  if p_uid is null or p_course is null then return 0; end if;
+  perform pg_advisory_xact_lock(hashtext('credits:' || p_uid::text));
+  for k in 1 .. 4 loop
+    nm := public._medal_name(k);
+    select coalesce(sum(delta), 0) into s from public.credit_events
+      where uid = p_uid and kind in ('medal', 'medal_back') and note = 'map ' || p_course || ' ' || nm;
+    if s > 0 then
+      insert into public.credit_events (uid, delta, kind, note) values (p_uid, -s, 'medal_back', 'map ' || p_course || ' ' || nm);
+      tot := tot + s::integer;
+    end if;
+  end loop;
+  delete from public.medals where uid = p_uid and course_id = p_course;
+  return tot;
+end $$;
+-- a medal never outlives its time: when a best is deleted its medals go,
+-- and when one is made slower (only ever by hand) the tiers it no longer
+-- reaches go
+create or replace function public._bests_medals() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if tg_op = 'DELETE' then
+    delete from public.medals where uid = old.uid and course_id = old.course_id;
+    return old;
+  end if;
+  if new.time_ms > old.time_ms then
+    delete from public.medals where uid = new.uid and course_id = new.course_id
+      and tier > public._medal_tier(new.course_id, new.time_ms);
+  end if;
+  return new;
+end $$;
+drop trigger if exists bests_medals on public.bests;
+create trigger bests_medals after delete or update of time_ms on public.bests
+  for each row execute function public._bests_medals();
+
+-- For the game: the calling player's medals on the maps of the season now
+-- running that are open.
+--   {season, stars, maps: [{id, bronze, silver, gold, tier, earned: ['bronze', ...]}]}
+-- bronze/silver/gold are the target times (ms); tier is the best one held
+-- (0 none ... 4 ace); a map holds "ace" (its target time) only once the
+-- player has earned it, so nothing says a fourth tier exists before then.
+-- stars: 1 a bronze, 2 a silver, 3 a gold, 4 an ace, the best of each map.
+create or replace function public.my_medals() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare p public.profiles := public._player(); v_maps jsonb; v_stars integer;
+begin
+  select coalesce(jsonb_agg(x.j order by x.ord), '[]'::jsonb), coalesce(sum(x.top), 0)::integer into v_maps, v_stars
+  from (
+    select u.ord, coalesce(m.top, 0) as top,
+      jsonb_strip_nulls(jsonb_build_object('id', u.id, 'bronze', r.bronze_ms, 'silver', r.silver_ms, 'gold', r.gold_ms,
+        'ace', case when m.ace then r.ace_ms end))
+      || jsonb_build_object('tier', coalesce(m.top, 0), 'earned', coalesce(m.names, '[]'::jsonb)) as j
+    from unnest(public._season_maps()) with ordinality u(id, ord)
+    join public.course_rules r on r.course_id = u.id
+    left join (select md.course_id, max(md.tier)::integer as top, bool_or(md.tier = 4) as ace,
+                      jsonb_agg(public._medal_name(md.tier) order by md.tier) as names
+               from public.medals md where md.uid = p.id group by md.course_id) m on m.course_id = u.id
+    where coalesce(r.bronze_ms, r.silver_ms, r.gold_ms) is not null or m.top is not null
+  ) x;
+  return jsonb_build_object('season', public._season_now(), 'stars', v_stars, 'maps', v_maps);
+end $$;
+-- For boards and profile cards: other players' stars this season (up to 60
+-- players at a time): {uid: {stars, best: [bronze, silver, gold, ace]}},
+-- best = how many maps each tier is the player's best on. A player with no
+-- medals is left out; a banned player's hidden times count for nothing.
+create or replace function public.medal_stars(p_uids uuid[]) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare p public.profiles := public._player();
+begin
+  return coalesce((
+    select jsonb_object_agg(t.uid::text, jsonb_build_object('stars', t.stars, 'best', jsonb_build_array(t.b1, t.b2, t.b3, t.b4)))
+    from (
+      select x.uid, sum(x.top)::integer as stars,
+             (count(*) filter (where x.top = 1))::integer as b1, (count(*) filter (where x.top = 2))::integer as b2,
+             (count(*) filter (where x.top = 3))::integer as b3, (count(*) filter (where x.top = 4))::integer as b4
+      from (
+        select md.uid, md.course_id, max(md.tier)::integer as top
+        from public.medals md
+        join public.bests b on b.uid = md.uid and b.course_id = md.course_id and not b.banned
+        where md.uid = any(p_uids[1:60]) and md.course_id = any(public._season_maps())
+        group by md.uid, md.course_id) x
+      group by x.uid) t), '{}'::jsonb);
+end $$;
+
+-- Sets a map's medal times from the test driver's time (course_rules.ref_ms),
+-- as percentages of it. Run it yourself in Supabase > SQL Editor (no player,
+-- browser or admin page can call it):
+--   select * from public.set_medal_times();              every map in season_maps of this season and later ones
+--                                                        (or, with none there, this season's maps)
+--   select * from public.set_medal_times('s6c1');        one map
+--   select * from public.set_medal_times('s6c1', 140, 118, 105, 99);
+-- By default bronze is 135% of the test driver's time, silver 115%, gold
+-- 104% and ace 98%. Times already on the board earn their medals at once
+-- (medals_given). A map without a reference time is left out.
+create or replace function public.set_medal_times(p_course text default null, p_bronze numeric default 135,
+  p_silver numeric default 115, p_gold numeric default 104, p_ace numeric default 98)
+returns table (map text, ref_time integer, bronze integer, silver integer, gold integer, ace integer, medals_given integer)
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare ids text[]; c text; r public.course_rules; b record; n integer;
+begin
+  if p_bronze is null or p_silver is null or p_gold is null or p_ace is null
+     or not (p_bronze <= 500 and p_bronze > p_silver and p_silver > p_gold and p_gold > p_ace and p_ace > 70) then
+    raise exception 'The percentages must go down, bronze > silver > gold > ace, with ace above 70 (no map takes a time under 70%% of the test driver''s).' using errcode = 'P0001';
+  end if;
+  if p_course is not null then
+    ids := array[p_course];
+  else
+    select array_agg(m.id order by m.season, m.section, m.pos) into ids from public.season_maps m where m.season >= public._season_now();
+    if ids is null then ids := public._season_maps(); end if;
+  end if;
+  foreach c in array ids loop
+    update public.course_rules cr set
+        bronze_ms = round(cr.ref_ms * p_bronze / 100.0)::integer, silver_ms = round(cr.ref_ms * p_silver / 100.0)::integer,
+        gold_ms = round(cr.ref_ms * p_gold / 100.0)::integer, ace_ms = round(cr.ref_ms * p_ace / 100.0)::integer
+      where cr.course_id = c and cr.ref_ms is not null
+      returning cr.* into r;
+    if not found then
+      if p_course is not null then
+        raise exception 'Map % has no reference time yet (course_rules.ref_ms), so there is nothing to set its medals from.', c using errcode = 'P0001';
+      end if;
+      continue;
+    end if;
+    n := 0;
+    for b in select bs.uid, bs.time_ms from public.bests bs where bs.course_id = c and not bs.banned loop
+      n := n + jsonb_array_length(public._medals_award(b.uid, c, b.time_ms) -> 'medals');
+    end loop;
+    map := c; ref_time := r.ref_ms; bronze := r.bronze_ms; silver := r.silver_ms; gold := r.gold_ms; ace := r.ace_ms; medals_given := n;
+    return next;
+  end loop;
+end $$;
+
 -- ================================================================ Podium Pass
 -- $3 on Stripe (money item 'podium'): for 14 days, 1 credit a minute for
 -- every map of the season the player is on the podium of (top 3 by time,
@@ -3161,12 +3646,21 @@ create table if not exists public.podium_passes (
   earned bigint not null default 0                -- paid so far, this pass
 );
 alter table public.podium_passes enable row level security;
-/** this season's 16 maps (settings 'season_maps' once a new season is out, as a JSON list) */
+/**
+ * This season's maps. Once the season now running has rows in season_maps:
+ * those of them that are open, in order (a closed map pays nothing and
+ * counts for nothing). Before that, as it always was: settings
+ * 'season_maps' (a JSON list), else Season 4's sixteen (the last season
+ * whose maps were not rows: from Season 5 on the first branch is the one).
+ */
 create or replace function public._season_maps() returns text[]
 language sql stable security definer set search_path = public, pg_temp as $$
-  select coalesce((select array(select jsonb_array_elements_text(value)) from public.settings
+  select case when exists (select 1 from public.season_maps m where m.season = public._season_now())
+    then coalesce((select array_agg(m.id order by m.section, m.pos) from public.season_maps m
+                   where m.season = public._season_now() and m.opens_at <= now()), '{}'::text[])
+    else coalesce((select array(select jsonb_array_elements_text(value)) from public.settings
                    where key = 'season_maps' and jsonb_typeof(value) = 'array'),
-    array['s5c1', 's5c2', 's5c3', 's5c4', 's5c5', 's5c6', 's5c7', 's5c8', 's5c9', 's5c10', 's5c11', 's5c12', 's5c13', 's5c14', 's5c15', 's5c16'])
+      array['s5c1', 's5c2', 's5c3', 's5c4', 's5c5', 's5c6', 's5c7', 's5c8', 's5c9', 's5c10', 's5c11', 's5c12', 's5c13', 's5c14', 's5c15', 's5c16']) end
 $$;
 /** the season maps a player is on the podium of */
 create or replace function public._podium_maps(p_uid uuid) returns text[]
@@ -3257,6 +3751,501 @@ begin
     'podiumPaid', (select coalesce(sum(earned), 0) from public.podium_passes));
 end $$;
 
+-- =========================================== counted runs and the season pots
+-- A COUNTED RUN is what the game counts where it counts runs, not times: the
+-- day's total and its 300 bonus, the +1 credit, the Race Pass, the free box
+-- every 50, the streak, driver XP, the 10 runs of an invite. Up to Season 4
+-- only a finish was one. Most attempts end with R after most of the road
+-- (one mistake, start again), so from Season 5 a run given up after 70% of
+-- the road counts too (partial_run): for all of the above, and for nothing
+-- that needs the finish line (a time, a board, a medal, the first-finish
+-- 100, the Podium Pass, the standings).
+--   settings 'partial_runs' = {"on": true, "pct": 70}     (pct: 50 to 95)
+-- Players' own tracks (ids u<number>) count for none of it any more, finished
+-- or not: they keep their own board, and that is all a run on one does.
+--
+-- THE SEASON POTS: five purses of credits, one for the season's leader and
+-- one for each section's leader. Each starts at a base and grows with every
+-- counted run on a season map (the map's section pot, and the season pot),
+-- so the whole school fills them; each is paid once, when the season closes
+-- (close_season), to whoever leads then. Until then they are only shown
+-- (season_pots). One player's runs feed the pots only so many times a day,
+-- and a pot stops at its ceiling.
+--   settings 'season_pots' = {"on": true, "season": {"base": 2500, "per_run": 1},
+--     "section": {"base": 1000, "per_run": 2}, "per_player_day": 200, "ceiling": 20000}
+-- Nothing here is the daily "Pot map" (pot_entries, enter_pot): that is a
+-- stake on one map for one day and has nothing to do with these.
+
+create table if not exists public.season_pots (
+  season integer not null,
+  pot smallint not null check (pot between 0 and 4),     -- 0 to 3: that section's; 4: the season's
+  added integer not null default 0,                      -- what runs have added (the base is a setting)
+  day text,                                              -- the last day it grew (YYYYMMDD, Pacific)
+  day_added integer not null default 0,                  -- and by how much that day
+  primary key (season, pot)
+);
+alter table public.season_pots enable row level security;
+-- how many of a player's runs have fed the pots today
+create table if not exists public.season_pot_days (
+  uid uuid not null,
+  day text not null,
+  runs integer not null default 0,
+  primary key (uid, day)
+);
+alter table public.season_pot_days enable row level security;
+-- the pots paid: one row a season and pot, written by close_season
+create table if not exists public.season_pot_wins (
+  season integer not null,
+  pot smallint not null check (pot between 0 and 4),
+  label text not null,                                   -- the season's name, as close_season was given it
+  uid uuid not null,
+  name text not null,
+  amount integer not null,
+  paid_at timestamptz not null default now(),
+  primary key (season, pot)
+);
+alter table public.season_pot_wins enable row level security;
+
+create or replace function public._partial_rule() returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  select jsonb_build_object(
+    'on', coalesce((select (value ->> 'on')::boolean from public.settings where key = 'partial_runs'), true),
+    'pct', least(95, greatest(50, coalesce((select (value ->> 'pct')::numeric from public.settings
+                                             where key = 'partial_runs' and value ->> 'pct' ~ '^[0-9]{1,3}(\.[0-9]+)?$'), 70))))
+$$;
+create or replace function public._season_pot_rule() returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  select jsonb_build_object(
+    'on', coalesce((v ->> 'on')::boolean, true),
+    'season_base', greatest(0, coalesce((v #>> '{season,base}')::integer, 2500)),
+    'season_run', greatest(0, coalesce((v #>> '{season,per_run}')::integer, 1)),
+    'section_base', greatest(0, coalesce((v #>> '{section,base}')::integer, 1000)),
+    'section_run', greatest(0, coalesce((v #>> '{section,per_run}')::integer, 2)),
+    'per_player_day', greatest(0, coalesce((v ->> 'per_player_day')::integer, 200)),
+    'ceiling', greatest(0, coalesce((v ->> 'ceiling')::integer, 20000)))
+  from (select coalesce((select value from public.settings where key = 'season_pots' and jsonb_typeof(value) = 'object'), '{}'::jsonb) as v) x
+$$;
+/** the section (0 to 3) of one of this season's open maps; null for anything else */
+create or replace function public._season_pot_sec(p_course text) returns integer
+language sql stable security definer set search_path = public, pg_temp as $$
+  select case when exists (select 1 from public.season_maps m where m.season = public._season_now())
+    then (select m.section::integer from public.season_maps m
+          where m.id = p_course and m.season = public._season_now() and m.opens_at <= now())
+    else (select ((u.ord - 1) / 4)::integer from unnest(public._season_maps()) with ordinality u(id, ord)
+          where u.id = p_course and u.ord <= 16) end
+$$;
+/** what a pot holds: its base and what runs added, up to the ceiling */
+create or replace function public._season_pot_amount(p_season integer, p_pot integer) returns integer
+language sql stable security definer set search_path = public, pg_temp as $$
+  select least((r ->> 'ceiling')::integer,
+    (case when p_pot = 4 then r ->> 'season_base' else r ->> 'section_base' end)::integer
+    + coalesce((select sp.added from public.season_pots sp where sp.season = p_season and sp.pot = p_pot), 0))
+  from (select public._season_pot_rule() as r) x
+$$;
+/**
+ * One counted run on a season map feeds its section's pot and the season's.
+ * Answers {sec, section, season} (what each grew by), or null when the run
+ * feeds nothing: the pots are off, the map is not one of the season's open
+ * maps, or this player's runs have fed them enough today.
+ */
+create or replace function public._season_pot_add(p_uid uuid, p_course text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare R jsonb := public._season_pot_rule(); sec integer; s integer := public._season_now(); n integer;
+  d text := to_char(now() at time zone 'America/Los_Angeles', 'YYYYMMDD'); k integer; per integer; base integer; cur integer; inc integer;
+  got integer[] := array[0, 0];
+begin
+  if not (R ->> 'on')::boolean then return null; end if;
+  sec := public._season_pot_sec(p_course);
+  if sec is null or sec < 0 or sec > 3 then return null; end if;
+  insert into public.season_pot_days (uid, day, runs) values (p_uid, d, 1)
+    on conflict (uid, day) do update set runs = public.season_pot_days.runs + 1 returning runs into n;
+  if n > (R ->> 'per_player_day')::integer then return null; end if;
+  -- (always the section's row first, then the season's: two runs at once can't lock each other out)
+  foreach k in array array[sec, 4] loop
+    per := (case when k = 4 then R ->> 'season_run' else R ->> 'section_run' end)::integer;
+    base := (case when k = 4 then R ->> 'season_base' else R ->> 'section_base' end)::integer;
+    insert into public.season_pots (season, pot) values (s, k) on conflict (season, pot) do nothing;
+    select added into cur from public.season_pots where season = s and pot = k for update;
+    inc := least(per, greatest(0, (R ->> 'ceiling')::integer - base - cur));
+    update public.season_pots set added = added + inc, day = d,
+      day_added = case when day is not distinct from d then day_added + inc else inc end
+      where season = s and pot = k;
+    got[case when k = 4 then 2 else 1 end] := inc;
+  end loop;
+  delete from public.season_pot_days where (uid, day) in (select uid, day from public.season_pot_days
+    where day < to_char((now() at time zone 'America/Los_Angeles')::date - 30, 'YYYYMMDD') limit 200);
+  if got[1] = 0 and got[2] = 0 then return null; end if;
+  return jsonb_build_object('sec', sec, 'section', got[1], 'season', got[2]);
+end $$;
+
+/**
+ * The standings over a set of maps, as the game has always worked them out:
+ * most maps with a time, then the lowest total; between equals, whoever got
+ * there first. Banned drivers are not in them.
+ */
+create or replace function public._season_stand(p_ids text[])
+returns table (uid uuid, n text, c integer, tot bigint)
+language sql stable security definer set search_path = public, pg_temp as $$
+  select b.uid, max(coalesce(pr.display_name, b.display_name)), count(*)::integer, sum(b.time_ms)::bigint
+  from public.bests b left join public.profiles pr on pr.id = b.uid
+  where b.course_id = any(p_ids) and not b.banned and not coalesce(pr.banned, false)
+  group by b.uid
+  order by 3 desc, 4 asc, max(b.updated_ms) asc, b.uid
+$$;
+
+/**
+ * For the game: the five pots of the season now running.
+ *   {on, season, now, limit, fed, pots: [
+ *     {pot, open: true, maps, amount, today, leader: {uid, n, count, total_ms} or null,
+ *      mine, me: {count, total_ms} or null},
+ *     {pot, open: false, opens_at}]}
+ * pot 0 to 3 is a section's and 4 the season's; today is what it grew by
+ * today; mine says the caller leads it; me is the caller's own standing over
+ * the same maps (for "0.84 s from it"); fed and limit are how many of the
+ * caller's runs have fed the pots today, and how many may. A section that
+ * hasn't opened says when it opens and nothing else: no leader, no amount,
+ * no map.
+ */
+create or replace function public.season_pots() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare p public.profiles := public._player(); R jsonb := public._season_pot_rule(); s integer := public._season_now();
+  ids text[] := public._season_maps(); d text := to_char(now() at time zone 'America/Los_Angeles', 'YYYYMMDD');
+  byrow boolean; k integer; sec text[]; opens timestamptz; res jsonb := '[]'::jsonb; ld record; me record; sp public.season_pots;
+begin
+  if not (R ->> 'on')::boolean then return jsonb_build_object('on', false, 'pots', '[]'::jsonb); end if;
+  byrow := exists (select 1 from public.season_maps m where m.season = s);
+  for k in 0..4 loop
+    opens := null;
+    if k = 4 then
+      sec := ids;
+      if byrow then select min(m.opens_at) into opens from public.season_maps m where m.season = s; end if;
+    elsif byrow then
+      if not exists (select 1 from public.season_maps m where m.season = s and m.section = k) then continue; end if;
+      select coalesce(array_agg(m.id order by m.pos), '{}'::text[]) into sec from public.season_maps m
+        where m.season = s and m.section = k and m.opens_at <= now();
+      select min(m.opens_at) into opens from public.season_maps m where m.season = s and m.section = k;
+    else
+      sec := ids[k * 4 + 1 : k * 4 + 4];
+      if coalesce(cardinality(sec), 0) = 0 then continue; end if;
+    end if;
+    if coalesce(cardinality(sec), 0) = 0 then
+      res := res || jsonb_build_array(jsonb_build_object('pot', k, 'open', false, 'opens_at', (extract(epoch from opens) * 1000)::bigint));
+      continue;
+    end if;
+    select * into sp from public.season_pots where season = s and pot = k;
+    select * into ld from public._season_stand(sec) limit 1;
+    select * into me from public._season_stand(sec) x where x.uid = p.id;
+    res := res || jsonb_build_array(jsonb_build_object('pot', k, 'open', true, 'maps', cardinality(sec),
+      'amount', public._season_pot_amount(s, k),
+      'today', case when sp.day is not distinct from d then coalesce(sp.day_added, 0) else 0 end,
+      'leader', case when ld.uid is null then null else jsonb_build_object('uid', ld.uid, 'n', ld.n, 'count', ld.c, 'total_ms', ld.tot) end,
+      'mine', coalesce(ld.uid = p.id, false),
+      'me', case when me.uid is null then null else jsonb_build_object('count', me.c, 'total_ms', me.tot) end));
+  end loop;
+  return jsonb_build_object('on', true, 'season', s, 'now', (extract(epoch from now()) * 1000)::bigint,
+    'limit', (R ->> 'per_player_day')::integer,
+    'fed', coalesce((select least(runs, (R ->> 'per_player_day')::integer) from public.season_pot_days where uid = p.id and day = d), 0),
+    'pots', res);
+end $$;
+
+/**
+ * The season's end (from close_season, with the podiums it has just worked
+ * out): each pot that ever grew goes to the leader of its standing, once.
+ * The season is the number in the label ("Season 5"), else the one now
+ * running (the first time a season with a name of its own is closed). A pot with no leader is not paid; neither is anything while the
+ * pots are switched off. Paying is writing the row in season_pot_wins: the
+ * credits follow only when that row is new, so closing a season again, or
+ * running this file again, pays nothing twice. Answers the season's wins:
+ * [{pot, uid, n, amount}], which close_season keeps with the awards.
+ */
+create or replace function public._season_pots_pay(p_label text, p_podium jsonb, p_secs jsonb) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare R jsonb := public._season_pot_rule(); s integer; k integer; w jsonb; amt integer; fresh integer;
+begin
+  if p_label ~ '^Season [0-9]{1,4}$' then
+    s := substr(p_label, 8)::integer;
+  elsif exists (select 1 from public.season_awards where season = 'final:' || p_label) then
+    -- (a season with a name of its own, closed before: the season now running is a later one, and not this one's to pay)
+    return coalesce((select jsonb_agg(jsonb_build_object('pot', x.pot, 'uid', x.uid, 'n', x.name, 'amount', x.amount) order by x.pot)
+                     from public.season_pot_wins x where x.label = p_label), '[]'::jsonb);
+  else
+    s := public._season_now();
+  end if;
+  if (R ->> 'on')::boolean and not exists (select 1 from public.season_pot_wins where season = s and label <> p_label) then
+    for k in 0..4 loop
+      if not exists (select 1 from public.season_pots where season = s and pot = k) then continue; end if;
+      w := case when k = 4 then p_podium -> 0 else (select e -> 'podium' -> 0 from jsonb_array_elements(coalesce(p_secs, '[]'::jsonb)) e
+                                                    where (e ->> 'sec')::integer = k limit 1) end;
+      if w is null or jsonb_typeof(w) <> 'object' or coalesce(w ->> 'uid', '') = '' then continue; end if;
+      amt := public._season_pot_amount(s, k);
+      if amt <= 0 then continue; end if;
+      insert into public.season_pot_wins (season, pot, label, uid, name, amount)
+        values (s, k, p_label, (w ->> 'uid')::uuid, coalesce(w ->> 'n', ''), amt)
+        on conflict (season, pot) do nothing;
+      get diagnostics fresh = row_count;
+      if fresh = 1 then
+        insert into public.credit_events (uid, delta, kind, note)
+          values ((w ->> 'uid')::uuid, amt, 'season_pot', p_label || ', ' || case when k = 4 then 'the season pot' else 'section ' || (k + 1) || ' pot' end);
+      end if;
+    end loop;
+  end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('pot', x.pot, 'uid', x.uid, 'n', x.name, 'amount', x.amount) order by x.pot)
+                   from public.season_pot_wins x where x.season = s and x.label = p_label), '[]'::jsonb);
+end $$;
+
+/**
+ * Everything a counted run counts for, in one place (finish_run and
+ * partial_run both end here, with the run's row already marked counted):
+ * the free box every 50, the Race Pass, the streak, an invite's 10 runs,
+ * driver XP, the +1 credit and the pots on a season map, the day's 300.
+ * Nothing is earned by a run on a player's own track, or past 300 counted
+ * runs in an hour (what a script farming rewards looks like): then 'earned'
+ * is false. What only a finish earns (the first-finish 100) is finish_run's.
+ */
+create or replace function public._count_run(p public.profiles, r public.runs, p_partial boolean) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare credited boolean := false; day_runs integer := 0; day_bonus integer := 0;
+  d text := to_char(now() at time zone 'America/Los_Angeles', 'YYYYMMDD');
+  box_runs integer := 0; free_box boolean := false;
+  v_total integer := 0; v_streak integer := 0; g_day text; streak_bonus integer := 0; streak_box boolean := false;
+  v_ref public.referrals; ref_box boolean := false; ref_name text; v_pass integer := 0; v_xp integer := 0; v_pot jsonb;
+  g_box_day text; day_box integer := 0;
+begin
+  perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
+  if r.course_id ~ '^u[0-9]+$'
+     or (select count(*) from public.runs where uid = p.id and counted and ended_at > now() - interval '1 hour') > 300 then
+    return jsonb_build_object('ok', true, 'earned', false, 'partial', coalesce(p_partial, false),
+      'credited', false, 'bonus', 0, 'day_runs', public._day_runs(p.id), 'day_bonus', 0,
+      'balance', public._balance(p.id), 'box_runs', coalesce((select runs from public.garage where uid = p.id), 0), 'free_box', false,
+      'streak', coalesce((select streak from public.garage where uid = p.id), 0), 'streak_bonus', 0, 'streak_box', false,
+      'ref_box', false, 'ref_name', null, 'pass_runs', public._pass_old(coalesce((select pass_runs from public.garage where uid = p.id), 0)),
+      'pass_done', coalesce((select pass_runs from public.garage where uid = p.id), 0),
+      'xp', coalesce((select xp from public.garage where uid = p.id), 0), 'pot', null, 'day_box', 0);
+  end if;
+  insert into public.garage (uid, runs, total) values (p.id, 1, 1)
+    on conflict (uid) do update set runs = public.garage.runs + 1, total = public.garage.total + 1
+    returning runs, total, streak, streak_day, box_day into box_runs, v_total, v_streak, g_day, g_box_day;
+  -- the day's first counted run (Pacific): a free box. Most players drive a
+  -- dozen runs on a few days and never reached the box every 50 runs, and
+  -- the box is what they spend on. One a day whatever is driven after it.
+  --   settings 'daily_box' = {"n": 0}   switches it off (0 to 3 boxes)
+  if g_box_day is distinct from d then
+    day_box := coalesce((select (value ->> 'n')::integer from public.settings where key = 'daily_box' and value ->> 'n' ~ '^[0-3]$'), 1);
+    update public.garage set box_day = d, free_boxes = free_boxes + day_box where uid = p.id;
+  end if;
+  if box_runs >= 50 then
+    update public.garage set runs = runs - 50, free_boxes = free_boxes + 1 where uid = p.id;
+    box_runs := box_runs - 50; free_box := true;
+  end if;
+  -- the Race Pass: this season's counted runs (a new season starts again at 0)
+  update public.garage set pass_runs = case when pass_season is distinct from public._pass_season() then 1 else pass_runs + 1 end,
+    pass_season = public._pass_season() where uid = p.id returning pass_runs into v_pass;
+  -- the play streak: the first counted run of a day (Pacific) keeps it
+  -- going (or starts it again after a missed day) and pays 25 credits a day
+  -- of streak, up to 175; every 7th day in a row is a free box too
+  if g_day is distinct from d then
+    v_streak := case when public._streak_alive(g_day, d) then coalesce(v_streak, 0) + 1 else 1 end;
+    update public.garage set streak = v_streak, streak_day = d, best_streak = greatest(best_streak, v_streak) where uid = p.id;
+    if not exists (select 1 from public.credit_events where uid = p.id and kind = 'streak' and note = 'day ' || d) then
+      streak_bonus := least(v_streak, 7) * 25;
+      v_xp := public._add_xp(p.id, 20);
+      insert into public.credit_events (uid, delta, kind, note) values (p.id, streak_bonus, 'streak', 'day ' || d);
+      if v_streak % 7 = 0 then
+        update public.garage set free_boxes = free_boxes + 1 where uid = p.id;
+        streak_box := true;
+      end if;
+    end if;
+  end if;
+  -- a friend's invite pays out at their 10th counted run: a free box
+  -- each, unless they share a computer (one person with two accounts)
+  if v_total >= 10 then
+    select * into v_ref from public.referrals where uid = p.id and not rewarded for update;
+    if found then
+      if public._same_computer(p.id, v_ref.referrer)
+         or not exists (select 1 from public.profiles where id = v_ref.referrer and not banned) then
+        update public.referrals set rewarded = true, reward = 'none' where uid = p.id;
+      else
+        update public.referrals set rewarded = true, reward = 'boxes' where uid = p.id;
+        update public.garage set free_boxes = free_boxes + 1 where uid = p.id;
+        insert into public.garage (uid, free_boxes) values (v_ref.referrer, 1)
+          on conflict (uid) do update set free_boxes = public.garage.free_boxes + 1;
+        -- (a 0-credit line so the friend's game hears about it right away)
+        insert into public.credit_events (uid, delta, kind, note) values (v_ref.referrer, 0, 'invite_box', p.display_name);
+        ref_box := true;
+        select display_name into ref_name from public.profiles where id = v_ref.referrer;
+      end if;
+    end if;
+  end if;
+  -- driver XP: 10 a counted run
+  v_xp := public._add_xp(p.id, 10);
+  -- this season's maps: the +1 credit (at most one every 10 s), and the pots
+  if r.course_id = any(public._season_maps()) then
+    if not exists (select 1 from public.credit_events where uid = p.id and kind = 'grind' and created_at > now() - interval '10 seconds') then
+      insert into public.credit_events (uid, delta, kind, note) values (p.id, 1, 'grind', 'run ' || r.id::text);
+      update public.runs set paid = true where id = r.id;
+      credited := true;
+    end if;
+    v_pot := public._season_pot_add(p.id, r.course_id);
+  end if;
+  day_runs := public._day_runs(p.id);
+  if day_runs >= 300 then
+    if not exists (select 1 from public.credit_events where uid = p.id and kind = 'daily_runs' and note = 'day ' || d) then
+      day_bonus := 300;
+      v_xp := public._add_xp(p.id, 100);
+      insert into public.credit_events (uid, delta, kind, note) values (p.id, day_bonus, 'daily_runs', 'day ' || d);
+    end if;
+  end if;
+  return jsonb_build_object('ok', true, 'earned', true, 'partial', coalesce(p_partial, false),
+    'credited', credited, 'bonus', 0, 'day_runs', day_runs, 'day_bonus', day_bonus,
+    'balance', public._balance(p.id), 'box_runs', box_runs, 'free_box', free_box,
+    'streak', v_streak, 'streak_bonus', streak_bonus, 'streak_box', streak_box, 'ref_box', ref_box, 'ref_name', ref_name,
+    'pass_runs', public._pass_old(v_pass), 'pass_done', v_pass, 'xp', v_xp, 'pot', v_pot, 'day_box', day_box);
+end $$;
+
+/**
+ * How much of a map's road a path covers. The path is the car's place five
+ * times a second from the start ("x,z,x,z,..."), so its length has to fit
+ * the run's time; it has to begin at the start line and never jump (100 m/s
+ * is a teleport); and it is followed through the map's own checkpoints in
+ * order, by the rule a finished run's recording is held to (_ghost_check:
+ * within 25 m of the road's edge at each one, or the map's own cp_side with
+ * one miss forgiven but never two in a row). The share is the checkpoints
+ * passed before the first one it does not reach, out of all of them.
+ * {ok, share, passed, cps} or {ok: false, error, cheat}.
+ */
+create or replace function public._partial_share(p_course text, p_path text, p_time_ms integer) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare a float8[]; n integer; need integer; r public.course_rules; i integer; j integer; fr integer := 1; bi integer;
+  cx float8; cz float8; hw float8; side float8; best float8; v float8; ax float8; az float8; bx float8; bz float8; u float8; l2 float8;
+  miss boolean := false; passed integer := 0; pend integer := 0; tot integer;
+begin
+  if p_path is null or length(p_path) < 8 or length(p_path) > 60000 then return jsonb_build_object('ok', false, 'error', 'path'); end if;
+  begin
+    a := string_to_array(p_path, ',')::float8[];
+  exception when others then
+    return jsonb_build_object('ok', false, 'error', 'path');
+  end;
+  if a is null or array_length(a, 1) % 2 <> 0
+     or exists (select 1 from unnest(a) x where x is null or x = 'NaN'::float8 or x = 'Infinity'::float8 or x = '-Infinity'::float8) then
+    return jsonb_build_object('ok', false, 'error', 'path');
+  end if;
+  n := array_length(a, 1) / 2;
+  need := ceil(p_time_ms * 5 / 1000.0)::integer;
+  if n < 4 or n < need - 2 or n > need + 3 then return jsonb_build_object('ok', false, 'error', 'path'); end if;
+  select * into r from public.course_rules where course_id = p_course;
+  if not found or r.cps is null or coalesce(array_length(r.cps, 1), 0) < 3 then return jsonb_build_object('ok', false, 'error', 'course'); end if;
+  if sqrt((a[1] - r.sx) ^ 2 + (a[2] - r.sz) ^ 2) > 8 then return jsonb_build_object('ok', false, 'error', 'path', 'cheat', true); end if;
+  for i in 2..n loop
+    if sqrt((a[i * 2 - 1] - a[i * 2 - 3]) ^ 2 + (a[i * 2] - a[i * 2 - 2]) ^ 2) > 20 then
+      return jsonb_build_object('ok', false, 'error', 'path', 'cheat', true);
+    end if;
+  end loop;
+  tot := array_length(r.cps, 1) / 3; side := coalesce(r.cp_side, 25);
+  for j in 0..(tot - 1) loop
+    cx := r.cps[j * 3 + 1]; cz := r.cps[j * 3 + 2]; hw := r.cps[j * 3 + 3];
+    best := 1e9; bi := fr;
+    -- (the nearest the path comes, between its points too: at 5 a second they are metres apart)
+    for i in fr..(n - 1) loop
+      ax := a[i * 2 - 1]; az := a[i * 2]; bx := a[i * 2 + 1]; bz := a[i * 2 + 2];
+      l2 := (bx - ax) ^ 2 + (bz - az) ^ 2;
+      u := case when l2 > 1e-9 then least(1, greatest(0, ((cx - ax) * (bx - ax) + (cz - az) * (bz - az)) / l2)) else 0 end;
+      v := sqrt((cx - ax - (bx - ax) * u) ^ 2 + (cz - az - (bz - az) * u) ^ 2);
+      if v < best then best := v; bi := i; end if;
+    end loop;
+    if best - hw > side then
+      if r.cp_side is null or miss then exit; end if;
+      miss := true; pend := 1;
+    else
+      passed := passed + 1 + pend; pend := 0; miss := false; fr := bi;
+    end if;
+  end loop;
+  return jsonb_build_object('ok', true, 'share', passed::float8 / tot, 'passed', passed, 'cps', tot);
+end $$;
+
+/**
+ * A run given up (R, or leaving) after most of the road: a counted run.
+ * It takes the ticket a finish would have used, and uses it up: a ticket
+ * is finished or counted this way, never both, never twice.
+ *   p_stats = {"t": the run's clock in ms, "focus": 0 to 100, "auto": false,
+ *              "path": "x,z,x,z,..." (the car's place 5 times a second)}
+ * Only on this season's open maps and today's daily map: never a player's
+ * track, the Pot map, a retired map or one that isn't open. The clock has
+ * to agree with the real time since the ticket, as a finish's does (a slowed
+ * game is refused the same way); the path has to cover the share of the road
+ * in the settings (70%), checkpoint by checkpoint (_partial_share); and the
+ * real time has to be at least what the fastest car allowed needs for that
+ * much road: the map's floor times the share, and never under 0.7 of the
+ * floor, so a partial run can't be had sooner than seven tenths of the
+ * fastest finish. A window out of focus doesn't count (as for a finish).
+ * What an honest game never sends (a path from somewhere else, a share of
+ * the road in less time than a car needs) goes to the security feed.
+ * Answers what finish_run answers ('bonus' always 0), with partial: true.
+ */
+create or replace function public.partial_run(p_run uuid, p_stats jsonb) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare p public.profiles := public._player(); r public.runs; rl jsonb := public._partial_rule(); el numeric; t integer; fl integer;
+  foc integer; sh jsonb; share float8; need numeric;
+  no constant jsonb := jsonb_build_object('ok', false);
+begin
+  perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
+  if not (rl ->> 'on')::boolean then return no || jsonb_build_object('error', 'off'); end if;
+  if p_stats is null or jsonb_typeof(p_stats) <> 'object' then return no || jsonb_build_object('error', 'stats'); end if;
+  select * into r from public.runs where id = p_run and uid = p.id for update;
+  if not found then return no || jsonb_build_object('error', 'run'); end if;
+  if r.status <> 'open' then return no || jsonb_build_object('error', 'used'); end if;
+  -- from here on the ticket is used up, whatever the answer
+  el := extract(epoch from (now() - r.started_at)) * 1000;
+  update public.runs set status = 'void', ended_at = now(), partial = true, wall_ms = least(el, 2000000000)::integer where id = r.id;
+  if not (r.course_id = any(public._season_maps()) or r.course_id = 'd' || public._daily_today()) or public._map_closed(r.course_id) then
+    return no || jsonb_build_object('error', 'course');
+  end if;
+  if not public._may_play(p.id) then return no || jsonb_build_object('error', 'closed'); end if;
+  if coalesce((p_stats ->> 'auto')::boolean, false) then return no || jsonb_build_object('error', 'auto'); end if;
+  begin
+    t := round((p_stats ->> 't')::numeric)::integer; foc := round(coalesce((p_stats ->> 'focus')::numeric, 0))::integer;
+  exception when others then
+    return no || jsonb_build_object('error', 'stats');
+  end;
+  if t is null or t <= 0 or t >= 600000 or t > el + least(6000, greatest(3000, t / 2)) then
+    return no || jsonb_build_object('error', 'clock');
+  end if;
+  update public.runs set time_ms = t, focus = least(100, greatest(0, foc)) where id = r.id;
+  -- slow motion (see _run_slack): the run took longer than its clock says
+  if el > t + public._run_slack(t) then
+    if el > t * 1.5 + 3000 and el < 900000 then
+      perform public._sec_event('slow motion', p.display_name, r.device_id, '', coalesce(r.ip, ''),
+        'A run on ' || r.course_id || ' given up at ' || round(t / 1000.0, 2) || ' s took ' || round(el / 1000.0, 1) || ' s of real time (' ||
+        round(t / el, 2) || 'x speed). It was not counted.');
+    end if;
+    return no || jsonb_build_object('error', 'slow');
+  end if;
+  select floor_ms into fl from public.course_rules where course_id = r.course_id;
+  if fl is null then return no || jsonb_build_object('error', 'course'); end if;
+  sh := public._partial_share(r.course_id, p_stats ->> 'path', t);
+  if not (sh ->> 'ok')::boolean then
+    if coalesce((sh ->> 'cheat')::boolean, false) then
+      perform public._sec_event('partial run', p.display_name, r.device_id, '', coalesce(r.ip, ''),
+        'Asked for a run on ' || r.course_id || ' to count with a path that does not start at the start line, or jumps. It was refused.');
+    end if;
+    return no || jsonb_build_object('error', sh ->> 'error');
+  end if;
+  share := (sh ->> 'share')::float8;
+  if share < (rl ->> 'pct')::numeric / 100.0 then return no || jsonb_build_object('error', 'short', 'share', round(share::numeric, 3)); end if;
+  need := fl * greatest(least(share, 1.0), 0.7);
+  if el < need or t < need then
+    perform public._sec_event('partial run', p.display_name, r.device_id, '', coalesce(r.ip, ''),
+      'Asked for ' || round((share * 100)::numeric) || '% of ' || r.course_id || ' to count after ' || round(least(el, t) / 1000.0, 1) ||
+      ' s; no car covers that much of it in under ' || round(need / 1000.0, 1) || ' s. It was refused.');
+    return no || jsonb_build_object('error', 'fast');
+  end if;
+  if foc < 85 then
+    update public.runs set status = 'done', counted = false where id = r.id;
+    return no || jsonb_build_object('error', 'focus');
+  end if;
+  update public.runs set status = 'done', counted = true where id = r.id returning * into r;
+  return public._count_run(p, r, true) || jsonb_build_object('share', round(share::numeric, 3));
+end $$;
+
 -- ------------------------------------------ rivals, driver level, the Pot map,
 -- ------------------------------------------ money-only items, Escape
 -- the new items: the Driver Road's, the pass's new ones, and the money-only ones
@@ -3270,6 +4259,136 @@ insert into public.items (id, kind, name, sell, source) values
   ('title:grinder', 'title', 'Grinder', 100, 'pass'), ('icon:pass-medal', 'icon', 'Medal', 100, 'pass'),
   ('finish:holo', 'finish', 'Holo', 400, 'money'), ('finish:goldrush', 'finish', 'Gold Rush', 400, 'money')
 on conflict (id) do update set kind = excluded.kind, name = excluded.name, sell = excluded.sell, source = excluded.source;
+
+-- SEASON 5'S ITEMS (Great Roads): 52, each named for a road or a feature of
+-- the season. Where each comes from:
+--   'box'    boxes and the daily shop, at most 100 copies each, sold and
+--            auctioned like every box item (21);
+--   'shop'   only the shop's seventh slot, at a price of their own, at most
+--            100 copies each, sold and auctioned (3);
+--   'pass'   Season 5's Race Pass, free track and Pass+: no limit, can be
+--            sold, as pass items always could (11);
+--   'earned' given by earned_check() for something done in Season 5: no
+--            limit, and never sold or auctioned (17).
+-- (the game's Catalog has the same ids and names: tools/db/economy.test.mjs
+-- compares the two)
+insert into public.items (id, kind, name, sell, source, price) values
+  ('decal:hairpins', 'decal', 'Hairpins', 300, 'box', null), ('decal:swell', 'decal', 'Atlantic swell', 300, 'box', null),
+  ('decal:saltflat', 'decal', 'Salt flat', 300, 'box', null), ('decal:cablecar', 'decal', 'Cable car', 300, 'box', null),
+  ('decal:riviera', 'decal', 'Riviera', 300, 'box', null),
+  ('anim:bends', 'anim', 'Ninety-Nine Bends', 500, 'box', null), ('anim:tide', 'anim', 'Tide', 500, 'box', null),
+  ('wheel:rally', 'wheel', 'Gravel rally', 200, 'box', null), ('wheel:studs', 'wheel', 'Ice studs', 200, 'box', null),
+  ('boost:snow', 'boost', 'Snow plume', 100, 'box', null), ('boost:saltdust', 'boost', 'Salt dust', 100, 'box', null),
+  ('boost:spray', 'boost', 'Sea spray', 100, 'box', null),
+  ('cel:flares', 'cel', 'Flare burst', 200, 'box', null), ('cel:summit', 'cel', 'Summit flag', 200, 'box', null),
+  ('title:hairpin-hero', 'title', 'Hairpin Hero', 100, 'box', null), ('title:tide-racer', 'title', 'Tide Racer', 100, 'box', null),
+  ('title:salt-runner', 'title', 'Salt Runner', 100, 'box', null), ('title:tunnel-vision', 'title', 'Tunnel Vision', 100, 'box', null),
+  ('icon:s5-hairpin', 'icon', 'Hairpin', 100, 'box', null), ('icon:s5-lighthouse', 'icon', 'Lighthouse', 100, 'box', null),
+  ('icon:s5-cablecar', 'icon', 'Cable car', 100, 'box', null),
+  ('decal:roundel', 'decal', 'Rally roundel', 300, 'shop', 4000), ('wheel:salt', 'wheel', 'Salt crust', 200, 'shop', 3000),
+  ('boost:tunnel', 'boost', 'Tunnel echo', 100, 'shop', 2500),
+  ('icon:s5-milestone', 'icon', 'Milestone', 100, 'pass', null), ('title:road-tripper', 'title', 'Road Tripper', 100, 'pass', null),
+  ('decal:crater', 'decal', 'Crater Lake', 300, 'pass', null), ('wheel:compass', 'wheel', 'Compass rose', 200, 'pass', null),
+  ('boost:ember', 'boost', 'Ember storm', 100, 'pass', null),
+  ('title:grand-tourer', 'title', 'Grand Tourer', 100, 'pass', null), ('icon:s5-compass', 'icon', 'Compass', 100, 'pass', null),
+  ('decal:arch', 'decal', 'Bay arch', 300, 'pass', null), ('title:road-scholar', 'title', 'Road Scholar', 100, 'pass', null),
+  ('cel:clearing', 'cel', 'Storm clearing', 200, 'pass', null), ('anim:blackice', 'anim', 'Black ice', 500, 'pass', null),
+  ('icon:s5-summit', 'icon', 'Summit', 100, 'earned', null), ('title:mountain-goat', 'title', 'Mountain Goat', 100, 'earned', null),
+  ('icon:s5-breaker', 'icon', 'Breaker', 100, 'earned', null), ('title:sea-legs', 'title', 'Sea Legs', 100, 'earned', null),
+  ('icon:s5-snowflake', 'icon', 'Snowflake', 100, 'earned', null), ('title:nerves-of-ice', 'title', 'Nerves of Ice', 100, 'earned', null),
+  ('icon:s5-fir', 'icon', 'Fir', 100, 'earned', null), ('title:local-legend', 'title', 'Local Legend', 100, 'earned', null),
+  ('decal:contours', 'decal', 'Contour lines', 300, 'earned', null), ('title:golden-road', 'title', 'Golden Road', 100, 'earned', null),
+  ('title:ace-of-roads', 'title', 'Ace of Roads', 100, 'earned', null),
+  ('icon:s5-eye', 'icon', 'Eye of the Storm', 100, 'earned', null), ('anim:stormfront', 'anim', 'Storm front', 500, 'earned', null),
+  ('boost:flare', 'boost', 'Flare', 100, 'earned', null), ('title:escape-artist', 'title', 'Escape Artist', 100, 'earned', null),
+  ('title:prize-driver', 'title', 'Prize Driver', 100, 'earned', null), ('icon:s5-first-light', 'icon', 'First Light', 100, 'earned', null)
+on conflict (id) do update set kind = excluded.kind, name = excluded.name, sell = excluded.sell, source = excluded.source, price = excluded.price;
+
+-- EARNED ITEMS: what a player did in Season 5, given once and kept.
+--   a section's four maps with any medal: its icon; all four gold: its title
+--     (Mountains: Summit, Mountain Goat; Sea: Breaker, Sea Legs; City and
+--     extremes: Snowflake, Nerves of Ice; Oregon: Fir, Local Legend)
+--   all sixteen with any medal: the Contour lines decal; all gold: Golden
+--     Road; all ace: Ace of Roads
+--   a counted run in the season's first seven days: First Light
+--   Eye of the Storm, in one run: 5 eyes the icon, 7 the Storm front decal
+--   Escape, in one run: 4 km the Flare boost, 7 km Escape Artist
+--   a season pot at the close: Prize Driver
+-- The game asks (earned_check) after a run and when the garage opens; the
+-- answer names what is new. Nothing here pays credits, and an earned item
+-- can't be sold or auctioned (sell_item, list_auction), so nothing here can
+-- be farmed for credits. A medal lost later (a faster time removed) does not
+-- take the item back.
+create table if not exists public.earned (
+  uid uuid not null,
+  item text not null references public.items(id),
+  at timestamptz not null default now(),
+  primary key (uid, item)
+);
+alter table public.earned enable row level security;
+create or replace function public._earned_rules() returns jsonb
+language sql immutable as $$
+  select '{"season": 5, "eye_icon": 5, "eye_anim": 7, "escape_boost": 4000, "escape_title": 7000, "first_days": 7}'::jsonb
+$$;
+create or replace function public.earned_check() returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare p public.profiles := public._player(); R jsonb := public._earned_rules(); sn integer := (public._earned_rules() ->> 'season')::integer;
+  maps text[]; secs integer[]; tiers integer[]; t0 timestamptz; d0 text; k integer; n integer; lo integer; best integer;
+  want text[] := '{}'; it text; v_it public.items; got jsonb := '[]'::jsonb;
+  sec_icon text[] := array['icon:s5-summit', 'icon:s5-breaker', 'icon:s5-snowflake', 'icon:s5-fir'];
+  sec_title text[] := array['title:mountain-goat', 'title:sea-legs', 'title:nerves-of-ice', 'title:local-legend'];
+begin
+  perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
+  select array_agg(m.id order by m.section, m.pos), array_agg(m.section::integer order by m.section, m.pos), min(m.opens_at)
+    into maps, secs, t0 from public.season_maps m where m.season = sn;
+  if maps is not null then
+    select array_agg(coalesce((select max(d.tier)::integer from public.medals d where d.uid = p.id and d.course_id = u.id), 0) order by u.ord)
+      into tiers from unnest(maps) with ordinality u(id, ord);
+    for k in 0..3 loop
+      select count(*), min(tiers[i]) into n, lo from generate_subscripts(maps, 1) i where secs[i] = k;
+      if n >= 4 and lo >= 1 then want := array_append(want, sec_icon[k + 1]); end if;
+      if n >= 4 and lo >= 3 then want := array_append(want, sec_title[k + 1]); end if;
+    end loop;
+    if array_length(maps, 1) >= 16 then
+      select min(x) into lo from unnest(tiers) x;
+      if lo >= 1 then want := array_append(want, 'decal:contours'); end if;
+      if lo >= 3 then want := array_append(want, 'title:golden-road'); end if;
+      if lo >= 4 then want := array_append(want, 'title:ace-of-roads'); end if;
+    end if;
+  end if;
+  if t0 is not null and t0 <= now() then
+    d0 := to_char(t0 at time zone 'America/Los_Angeles', 'YYYYMMDD');
+    if exists (select 1 from public.runs x where x.uid = p.id and x.counted and x.ended_at >= t0
+               and x.ended_at < t0 + make_interval(days => (R ->> 'first_days')::integer)) then
+      want := array_append(want, 'icon:s5-first-light');
+    end if;
+    -- the modes: while the season runs, on its own days
+    if public._season_now() = sn then
+      select max(e.eyes) into best from public.eye_days e where e.uid = p.id and e.day >= d0;
+      if best >= (R ->> 'eye_icon')::integer then want := array_append(want, 'icon:s5-eye'); end if;
+      if best >= (R ->> 'eye_anim')::integer then want := array_append(want, 'anim:stormfront'); end if;
+      select max(e.best_m) into best from public.escape_days e where e.uid = p.id and e.day >= d0;
+      if best >= (R ->> 'escape_boost')::integer then want := array_append(want, 'boost:flare'); end if;
+      if best >= (R ->> 'escape_title')::integer then want := array_append(want, 'title:escape-artist'); end if;
+    end if;
+  end if;
+  if exists (select 1 from public.season_pot_wins w where w.season = sn and w.uid = p.id) then
+    want := array_append(want, 'title:prize-driver');
+  end if;
+  foreach it in array want loop
+    select * into v_it from public.items where id = it and source = 'earned';
+    if not found then continue; end if;
+    insert into public.earned (uid, item) values (p.id, it) on conflict do nothing;
+    get diagnostics n = row_count;
+    if n = 1 then
+      insert into public.inventory (uid, item) values (p.id, it)
+        on conflict (uid, item) do update set count = greatest(public.inventory.count, 1);
+      got := got || jsonb_build_array(jsonb_build_object('item', v_it.id, 'kind', v_it.kind, 'name', v_it.name));
+    end if;
+  end loop;
+  return jsonb_build_object('got', got,
+    'earned', coalesce((select jsonb_agg(e.item order by e.at, e.item) from public.earned e where e.uid = p.id), '[]'::jsonb));
+end $$;
 
 -- Rival alerts: a row for each player a new best passes (submit_best).
 create table if not exists public.rival_events (
@@ -3385,14 +4504,14 @@ begin
   perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
   insert into public.garage (uid) values (p.id) on conflict do nothing;
   select case when pass_season = s then pass_runs else 0 end into v_runs from public.garage where uid = p.id for update;
-  if v_runs / (R ->> 'perTier')::int + n > (R ->> 'tiers')::int then
+  if public._pass_tier(v_runs) + n > (R ->> 'tiers')::int then
     raise exception 'That would go past the last tier.' using errcode = 'P0001';
   end if;
   cost := n * (R ->> 'tierPrice')::int;
   if public._balance(p.id) < cost then raise exception 'That costs % credits.', cost using errcode = 'P0001'; end if;
   insert into public.credit_events (uid, delta, kind, note) values (p.id, -cost, 'pass_tiers', n || ' tiers ' || s);
   -- to the start of the tier n above (part of a tier already driven counts)
-  update public.garage set pass_season = s, pass_runs = (v_runs / (R ->> 'perTier')::int + n) * (R ->> 'perTier')::int where uid = p.id;
+  update public.garage set pass_season = s, pass_runs = public._pass_need(public._pass_tier(v_runs) + n) where uid = p.id;
   return jsonb_build_object('ok', true, 'balance', public._balance(p.id));
 end $$;
 
@@ -3611,15 +4730,34 @@ begin
     'pot', (select sum(stake) from public.pot_entries where day = d));
 end $$;
 
--- Escape (the endless chase): a run ticket, then the distance it reached,
--- which has to fit the time since the ticket (75 m/s at most). The best
--- distance of each player is kept, and pays XP (1 a 100 m, up to 50).
+-- Escape (the endless chase), rebuilt for Season 5.
+--   * A new road every day (Pacific), the same for everyone: the game makes
+--     it from the day and seed the server names (escape_today), a ticket
+--     remembers its day, and each day has its own board (escape_days) beside
+--     the all-time bests (escape_best).
+--   * A run reports only small numbers: the metres it reached and, in
+--     p_stats, the refills, flares and shields it picked up and which regions
+--     it crossed without leaving the road. Each is bounded by the distance,
+--     and the distance has to fit the real time since the ticket: 75 m/s at
+--     most, and no longer than the storm takes to get there (_esc_storm is
+--     the game's own timetable, EscTime.storm in index.html, surges and
+--     flares included: tools/db/escape.test.mjs checks the two agree).
+--   * It pays: XP (1 a 100 m), credits per kilometre up to a daily cap, three
+--     missions a day (each once), and a run of 1 km or more counts for the
+--     Race Pass and the daily streak like a finished season run. All of it
+--     under the player's credits lock. A run whose ticket named no computer
+--     (an older copy of the game) keeps its distance and XP but earns nothing
+--     else, so a blocked computer can't earn by leaving its name out.
+--   settings 'escape_rules' = {"km": credits a kilometre, "cap": credits a day}
 create table if not exists public.escape_runs (
   id uuid primary key default gen_random_uuid(),
   uid uuid not null,
   started_at timestamptz not null default now(),
   done boolean not null default false
 );
+alter table public.escape_runs add column if not exists day text;         -- the road it was driven on (YYYYMMDD, Pacific)
+alter table public.escape_runs add column if not exists device_id text;   -- the computer, when the game named one
+alter table public.escape_runs add column if not exists meters integer;   -- what it reached, once finished
 create index if not exists escape_runs_uid on public.escape_runs (uid, started_at desc);
 create table if not exists public.escape_best (
   uid uuid primary key,
@@ -3627,59 +4765,276 @@ create table if not exists public.escape_best (
   best_m integer not null,
   at timestamptz not null default now()
 );
--- Escape is one fixed road (the game's ESC.seed, 25 km since the 10 km one
--- could be finished): best distances from any other road are cleared once, when it changes
+-- a player's day on the day's road: their best, and what the day has paid them
+create table if not exists public.escape_days (
+  day text not null,
+  uid uuid not null,
+  display_name text not null,
+  best_m integer not null default 0,
+  runs integer not null default 0,
+  credits integer not null default 0,      -- paid per kilometre today (against the cap)
+  missions integer not null default 0,     -- bit k: the day's mission k is paid
+  at timestamptz not null default now(),
+  primary key (day, uid)
+);
+create index if not exists escape_days_board on public.escape_days (day, best_m desc);
+alter table public.escape_days enable row level security;
+drop policy if exists admin_all on public.escape_days;
+create policy admin_all on public.escape_days for all to anon, authenticated using (public.is_admin()) with check (public.is_admin());
+-- The all-time bests are only comparable on the same kind of road: they were
+-- cleared once when the 10 km road became 25 km, and are cleared once more now
+-- that the road changes every day and has regions, surges and flares.
 do $$
 begin
-  if coalesce((select value ->> 'map' from public.settings where key = 'escape'), '') <> '77003-25k' then
+  if coalesce((select value ->> 'map' from public.settings where key = 'escape'), '') <> 'daily-1' then
     delete from public.escape_best;
     delete from public.escape_runs;
-    insert into public.settings (key, value) values ('escape', '{"map": "77003-25k"}')
+    insert into public.settings (key, value) values ('escape', '{"map": "daily-1"}')
       on conflict (key) do update set value = excluded.value;
   end if;
 end $$;
-create or replace function public.start_escape() returns jsonb
+
+-- The day's seed, and the whole numbers everything else about a day is drawn
+-- from (the same sums as the game's EscTime.h, so both sides agree exactly).
+create or replace function public._esc_seed(p_day text) returns bigint
+language sql immutable as $$ select p_day::bigint * 7 + 77003 $$;
+create or replace function public._esc_h(p_seed bigint, k integer) returns bigint
+language sql immutable as $$ select ((p_seed % 100003) * (k + 3) * 7919 + k::bigint * k * 104729 + 12345) % 2147483647 $$;
+-- which region the day's road begins in (0 valley, 1 canyon, 2 snowfield, 3 desert); a new one every 1500 m, in that order
+create or replace function public._esc_off(p_seed bigint) returns integer
+language sql immutable as $$ select (public._esc_h(p_seed, 104) % 4)::integer $$;
+-- Where the storm is t seconds after the launch: 300 m behind, 10.4 m/s,
+-- gaining 0.57 m/s every second (160 at most); plus the surges so far (the
+-- first 40 to 52 s in, then one every 26 to 38 s, each a lunge of 60 m and 10
+-- more each time, up to 110, over 4 seconds); less 150 m for every flare.
+create or replace function public._esc_storm(p_seed bigint, t float8, p_flares integer) returns float8
+language plpgsql immutable as $$
+declare tc float8 := (160 - 10.4) / 0.57; tt float8 := least(t, tc); s float8; a float8 := 0; k integer := 0; u float8;
+begin
+  s := -300 + 10.4 * tt + 0.285 * tt * tt;
+  if t > tc then s := s + 160 * (t - tc); end if;
+  loop
+    a := a + (case when k = 0 then 40 else 26 end) + (public._esc_h(p_seed, k) % 13);
+    exit when a >= t or k >= 60;
+    u := least(1, (t - a) / 4.0);
+    s := s + least(110, 60 + 10 * k) * u * u * (3 - 2 * u);
+    k := k + 1;
+  end loop;
+  return s - 150 * coalesce(p_flares, 0);
+end $$;
+-- when the storm gets to p_m metres (it only ever moves forward)
+create or replace function public._esc_when(p_seed bigint, p_m float8, p_flares integer) returns float8
+language plpgsql immutable as $$
+declare lo float8 := 0; hi float8 := 2000; mid float8; i integer;
+begin
+  for i in 1..40 loop
+    mid := (lo + hi) / 2;
+    if public._esc_storm(p_seed, mid, p_flares) < p_m then lo := mid; else hi := mid; end if;
+  end loop;
+  return hi;
+end $$;
+-- Pickups stand in slots 550 m apart from 700 m on (each within 200 m of its
+-- slot): refill, flare, refill, shield, and round again. So how many of a
+-- kind a car can have met by p_m metres:
+create or replace function public._esc_slots(p_kind text, p_m integer) returns integer
+language sql immutable as $$
+  select count(*)::integer from generate_series(0, 60) j
+  where 700 + 550 * j <= p_m + 250
+    and case p_kind when 'refill' then j % 2 = 0 when 'flare' then j % 4 = 1 else j % 4 = 3 end
+$$;
+-- The day's three missions, the same for everyone: a distance, pickups in one
+-- run, and one of the first two regions crossed without leaving the road
+-- ('n' of a 'clean' mission is the region's kind).
+create or replace function public._esc_missions(p_day text) returns jsonb
+language plpgsql immutable as $$
+declare s bigint := public._esc_seed(p_day);
+begin
+  return jsonb_build_array(
+    jsonb_build_object('k', 'reach', 'n', (array[2000, 2500, 3000])[1 + (public._esc_h(s, 101) % 3)::integer], 'pay', 30),
+    case public._esc_h(s, 102) % 3
+      when 0 then jsonb_build_object('k', 'refills', 'n', 3, 'pay', 30)
+      when 1 then jsonb_build_object('k', 'flares', 'n', 2, 'pay', 30)
+      else jsonb_build_object('k', 'shields', 'n', 1, 'pay', 30) end,
+    jsonb_build_object('k', 'clean', 'n', ((public._esc_h(s, 103) % 2) + public._esc_off(s)) % 4, 'pay', 40));
+end $$;
+create or replace function public._esc_rule(p_key text, p_default integer) returns integer
+language sql stable security definer set search_path = public, pg_temp as $$
+  select greatest(0, coalesce((select (value ->> p_key)::integer from public.settings where key = 'escape_rules'), p_default))
+$$;
+
+-- Today's road and everything the Race screen shows about it: the day and
+-- its seed, the missions (and which are paid), today's ten farthest, the ten
+-- farthest ever, and what the day has paid the player so far.
+create or replace function public.escape_today() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare p public.profiles := public._player(); d text := public._daily_today(); s bigint := public._esc_seed(d);
+  me public.escape_days; ms jsonb := public._esc_missions(d); outm jsonb := '[]'::jsonb; k integer;
+begin
+  select * into me from public.escape_days where day = d and uid = p.id;
+  for k in 0..jsonb_array_length(ms) - 1 loop
+    outm := outm || jsonb_build_array((ms -> k) || jsonb_build_object('done', coalesce((me.missions >> k) & 1 = 1, false)));
+  end loop;
+  return jsonb_build_object('day', d, 'seed', s, 'off', public._esc_off(s), 'missions', outm,
+    'top', coalesce((select jsonb_agg(jsonb_build_object('uid', e.uid, 'name', e.display_name, 'm', e.best_m) order by e.best_m desc, e.at)
+      from (select x.* from public.escape_days x join public.profiles pr on pr.id = x.uid and not pr.banned
+            where x.day = d and x.best_m > 0 order by x.best_m desc, x.at limit 10) e), '[]'::jsonb),
+    'mine', me.best_m,
+    'rank', (select count(*) + 1 from public.escape_days where day = d and best_m > coalesce(me.best_m, 2147483647)),
+    'all', coalesce((select jsonb_agg(jsonb_build_object('uid', e.uid, 'name', e.display_name, 'm', e.best_m) order by e.best_m desc)
+      from (select x.* from public.escape_best x join public.profiles pr on pr.id = x.uid and not pr.banned order by x.best_m desc limit 10) e), '[]'::jsonb),
+    'best', (select best_m from public.escape_best where uid = p.id),
+    'credits', coalesce(me.credits, 0), 'cap', public._esc_rule('cap', 60), 'km', public._esc_rule('km', 3));
+end $$;
+
+-- A ticket, asked for the moment the car sets off. p_day is the road the game
+-- built: if the day has turned since, the game is told and builds the new one.
+drop function if exists public.start_escape();
+create or replace function public.start_escape(p_day text default null, p_device text default null, p_fp text default null) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare p public.profiles := public._player(); rid uuid;
+declare p public.profiles := public._player(); rid uuid; d text := public._daily_today(); dev text := null;
 begin
   if not public._may_play(p.id) then return jsonb_build_object('ok', false, 'message', 'aiPolytrack is closed right now.'); end if;
+  if p_day is not null and p_day <> d then
+    return jsonb_build_object('ok', false, 'error', 'day', 'day', d, 'message', 'A new day has begun: today''s road is ready.');
+  end if;
+  if p_device is not null then
+    if public._see_device(p_device, p_fp) then
+      return jsonb_build_object('ok', false, 'error', 'blocked', 'message', 'This computer is blocked from setting times.');
+    end if;
+    if p_device ~ '^[a-f0-9]{32}$' then dev := p_device; end if;
+  end if;
+  perform pg_advisory_xact_lock(hashtext('run:' || p.id::text));
   if (select count(*) from public.escape_runs where uid = p.id and started_at > now() - interval '1 hour') >= 300 then
     return jsonb_build_object('ok', false, 'message', 'Take a break: that''s a lot of runs this hour.');
   end if;
   delete from public.escape_runs where id in (select id from public.escape_runs where started_at < now() - interval '2 days' limit 200);
+  delete from public.escape_days where day in (select distinct day from public.escape_days where at < now() - interval '60 days' limit 5);
   -- one run at a time: a new one ends any other still open
   update public.escape_runs set done = true where uid = p.id and not done;
-  insert into public.escape_runs (uid) values (p.id) returning id into rid;
-  return jsonb_build_object('ok', true, 'run', rid);
+  insert into public.escape_runs (uid, day, device_id) values (p.id, d, dev) returning id into rid;
+  return jsonb_build_object('ok', true, 'run', rid, 'day', d, 'seed', public._esc_seed(d));
 end $$;
-create or replace function public.finish_escape(p_run uuid, p_meters integer) returns jsonb
+
+-- The end of a run (see the top of this section for what is checked and paid).
+drop function if exists public.finish_escape(uuid, integer);
+create or replace function public.finish_escape(p_run uuid, p_meters integer, p_stats jsonb default null) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare p public.profiles := public._player(); r public.escape_runs; el numeric; old integer; xp integer := 0; ts numeric;
+  d text; s bigint; off integer; nr integer := 0; nf integer := 0; ns integer := 0; cl integer := 0; i integer; k integer;
+  day_old integer; paid_today integer := 0; mbits integer := 0; cap integer; rate integer; kc integer := 0; mc integer := 0;
+  ms jsonb; m jsonb; hit boolean; outm jsonb := '[]'::jsonb; earns boolean; counted boolean := false;
+  today text := to_char(now() at time zone 'America/Los_Angeles', 'YYYYMMDD');
+  v_pass integer; v_streak integer := 0; g_day text; streak_bonus integer := 0; streak_box boolean := false;
 begin
+  perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
   select * into r from public.escape_runs where id = p_run and uid = p.id for update;
   if not found or r.done then return jsonb_build_object('ok', false, 'message', 'That run wasn''t registered.'); end if;
-  update public.escape_runs set done = true where id = r.id;
+  update public.escape_runs set done = true, meters = least(greatest(coalesce(p_meters, 0), 0), 100000) where id = r.id;
   el := extract(epoch from (now() - r.started_at));
   if p_meters is null or p_meters < 0 or p_meters > el * 75 + 100 or el > 1800 or p_meters > 25000 then
     return jsonb_build_object('ok', false, 'message', 'That distance doesn''t fit the time the run took.');
   end if;
-  -- The storm reaches p_meters a known time after the launch (the game's
-  -- ESC numbers: 300 m behind, 10.4 m/s, +0.57 m/s a second, at most 160),
-  -- so a run that lasted much longer than that in real time was slowed down.
-  ts := case when p_meters + 400 <= 22065 then (-10.4 + sqrt(108.16 + 1.14 * (p_meters + 700))) / 0.57
-             else 262.5 + (p_meters + 400 - 22065) / 160.0 end;
+  d := coalesce(r.day, public._daily_today()); s := public._esc_seed(d); off := public._esc_off(s);
+  -- what the run says it picked up: whole numbers, none more than the road had put in its way by then
+  begin
+    nr := coalesce((p_stats ->> 'refills')::integer, 0); nf := coalesce((p_stats ->> 'flares')::integer, 0);
+    ns := coalesce((p_stats ->> 'shields')::integer, 0); cl := coalesce((p_stats ->> 'clean')::integer, 0);
+  exception when others then
+    return jsonb_build_object('ok', false, 'message', 'That run''s numbers couldn''t be read.');
+  end;
+  if nr < 0 or nf < 0 or ns < 0 or cl < 0 or cl > 65535 or nr > public._esc_slots('refill', p_meters)
+     or nf > public._esc_slots('flare', p_meters) or ns > public._esc_slots('shield', p_meters) then
+    return jsonb_build_object('ok', false, 'message', 'That run''s pickups don''t fit its distance.');
+  end if;
+  -- (a region counts as crossed only when the car reached its end)
+  for i in 0..15 loop
+    if (cl >> i) & 1 = 1 and p_meters < (i + 1) * 1500 then cl := cl - (1 << i); end if;
+  end loop;
+  -- The storm reaches p_meters a known time after the launch (later for
+  -- every flare, sooner for every surge), so a run that lasted much longer
+  -- than that in real time was slowed down.
+  ts := public._esc_when(s, p_meters + 400, nf);
   if el > ts + public._run_slack(ts * 1000) / 1000.0 + 3 then
-    return jsonb_build_object('ok', false, 'message',
+    if el > ts * 1.5 + 3 and el < 900 then
+      perform public._sec_event('slow motion', p.display_name, coalesce(r.device_id, ''), '', coalesce(public._client_ip(), ''),
+        'An Escape run reached ' || p_meters || ' m, where the storm arrives after ' || round(ts, 1) || ' s, but took ' || round(el, 1) ||
+        ' s of real time (' || round(ts / el, 2) || 'x speed). It was refused.');
+    end if;
+    return jsonb_build_object('ok', false, 'slow', true, 'message',
       'Not counted: the run took longer in real time than the storm allows, so the game was running slow.');
   end if;
-  xp := least(p_meters / 100, 50);
+  -- XP: 1 a 100 m
+  xp := p_meters / 100;
   if xp > 0 then perform public._add_xp(p.id, xp); end if;
+  -- the best ever, and the day's
   select best_m into old from public.escape_best where uid = p.id;
   if old is null or p_meters > old then
     insert into public.escape_best (uid, display_name, best_m) values (p.id, p.display_name, p_meters)
       on conflict (uid) do update set best_m = excluded.best_m, display_name = excluded.display_name, at = now();
   end if;
-  return jsonb_build_object('ok', true, 'best', greatest(coalesce(old, 0), p_meters), 'improved', old is null or p_meters > old, 'xp', xp);
+  select best_m into day_old from public.escape_days where day = d and uid = p.id;
+  insert into public.escape_days as e (day, uid, display_name, best_m, runs) values (d, p.id, p.display_name, p_meters, 1)
+    on conflict (day, uid) do update set best_m = greatest(e.best_m, excluded.best_m), runs = e.runs + 1, display_name = excluded.display_name,
+      at = case when excluded.best_m > e.best_m then now() else e.at end
+    returning credits, missions into paid_today, mbits;
+  earns := r.device_id is not null;
+  ms := public._esc_missions(d);
+  if earns then
+    -- credits per kilometre, up to the day's cap
+    cap := public._esc_rule('cap', 60); rate := public._esc_rule('km', 3);
+    kc := least(rate * (p_meters / 1000), greatest(cap - paid_today, 0));
+    if kc > 0 then
+      insert into public.credit_events (uid, delta, kind, note) values (p.id, kc, 'escape', 'day ' || d || ' run ' || r.id::text);
+      paid_today := paid_today + kc;
+    end if;
+  end if;
+  -- the day's missions: each paid once
+  for k in 0..jsonb_array_length(ms) - 1 loop
+    m := ms -> k;
+    hit := case m ->> 'k'
+      when 'reach' then p_meters >= (m ->> 'n')::integer
+      when 'refills' then nr >= (m ->> 'n')::integer
+      when 'flares' then nf >= (m ->> 'n')::integer
+      when 'shields' then ns >= (m ->> 'n')::integer
+      when 'clean' then exists (select 1 from generate_series(0, 15) g where (cl >> g) & 1 = 1 and (g + off) % 4 = (m ->> 'n')::integer)
+      else false end;
+    if earns and hit and (mbits >> k) & 1 = 0 then
+      insert into public.credit_events (uid, delta, kind, note) values (p.id, (m ->> 'pay')::integer, 'escape_mission', 'day ' || d || ' #' || (k + 1));
+      mbits := mbits | (1 << k); mc := mc + (m ->> 'pay')::integer;
+      outm := outm || jsonb_build_array(m || jsonb_build_object('done', true, 'now', true));
+    else
+      outm := outm || jsonb_build_array(m || jsonb_build_object('done', (mbits >> k) & 1 = 1, 'now', false));
+    end if;
+  end loop;
+  update public.escape_days set credits = paid_today, missions = mbits where day = d and uid = p.id;
+  -- a run of 1 km or more counts for the Race Pass and the streak, as a
+  -- finished season run does (the streak's rules are finish_run's: keep the two the same)
+  if earns and p_meters >= 1000 then
+    counted := true;
+    insert into public.garage (uid) values (p.id) on conflict (uid) do nothing;
+    update public.garage set pass_runs = case when pass_season is distinct from public._pass_season() then 1 else pass_runs + 1 end,
+      pass_season = public._pass_season() where uid = p.id returning pass_runs, streak, streak_day into v_pass, v_streak, g_day;
+    if g_day is distinct from today then
+      v_streak := case when public._streak_alive(g_day, today) then coalesce(v_streak, 0) + 1 else 1 end;
+      update public.garage set streak = v_streak, streak_day = today, best_streak = greatest(best_streak, v_streak) where uid = p.id;
+      if not exists (select 1 from public.credit_events where uid = p.id and kind = 'streak' and note = 'day ' || today) then
+        streak_bonus := least(v_streak, 7) * 25;
+        perform public._add_xp(p.id, 20);
+        insert into public.credit_events (uid, delta, kind, note) values (p.id, streak_bonus, 'streak', 'day ' || today);
+        if v_streak % 7 = 0 then
+          update public.garage set free_boxes = free_boxes + 1 where uid = p.id;
+          streak_box := true;
+        end if;
+      end if;
+    end if;
+  end if;
+  return jsonb_build_object('ok', true, 'day', d, 'best', greatest(coalesce(old, 0), p_meters), 'improved', old is null or p_meters > old,
+    'day_best', greatest(coalesce(day_old, 0), p_meters), 'day_improved', day_old is null or p_meters > day_old,
+    'rank', (select count(*) + 1 from public.escape_days where day = d and best_m > greatest(coalesce(day_old, 0), p_meters)),
+    'xp', xp, 'xp_total', coalesce((select g.xp from public.garage g where g.uid = p.id), 0),
+    'credits', kc, 'credits_today', paid_today, 'cap', public._esc_rule('cap', 60),
+    'missions', outm, 'mission_credits', mc, 'earns', earns, 'counted', counted, 'pass_runs', public._pass_old(v_pass), 'pass_done', v_pass,
+    'streak', v_streak, 'streak_bonus', streak_bonus, 'streak_box', streak_box, 'balance', public._balance(p.id));
 end $$;
 create or replace function public.escape_board() returns jsonb
 language plpgsql stable security definer set search_path = public, pg_temp as $$
@@ -3690,6 +5045,414 @@ begin
       from (select x.* from public.escape_best x join public.profiles pr on pr.id = x.uid and not pr.banned order by x.best_m desc limit 20) e), '[]'::jsonb),
     'mine', (select best_m from public.escape_best where uid = p.id),
     'rank', (select count(*) + 1 from public.escape_best where best_m > coalesce((select best_m from public.escape_best where uid = p.id), 2147483647)));
+end $$;
+
+-- Eye of the Storm (beta), Season 5's mode in the open-world map of South
+-- Eugene. The storm closes on one real PUBLIC place, the eye; reach it before
+-- the wall does, and the eye moves to another place, smaller and further.
+-- How many eyes can a driver reach? Everyone gets the same places each day.
+--   * eye_places: the public places an eye can be (name, and where its eye
+--     stands in the map's own metres: a point on the street beside it). Only
+--     public places: a house or a flat is never in this table. `active`
+--     switches one off without touching the rest; a re-run keeps the switch.
+--     eye_legs: for every pair, the distance by street and the time the test
+--     driver took (tools/sim/eye_places.js makes both from the map).
+--   * The day's eyes (_eye_seq) are drawn from the day: twelve at most, each
+--     a set distance by street from the one before (350 m and up, further as
+--     the run goes on), each smaller (45 m down to 15 m) and with less time
+--     (the test driver's time from rest x 1.6 for the first, 8% less for
+--     each one after: by the ninth it is less than that driver needs).
+--   * A run reports how many eyes it reached and the game's clock at the
+--     last one. Both have to fit the real time since the ticket: no eye
+--     sooner than a straight line at 70 m/s allows, and the run no longer
+--     than its legs' allowed times add up to (a slowed game), with the same
+--     tolerance as every other run (_run_slack). Refused runs that can't be
+--     an accident go to the security feed.
+--   * It pays like Escape: XP, credits per eye up to a daily cap, and a run
+--     of two eyes or more counts for the Race Pass and the streak; nothing
+--     but XP and the board for a ticket that named no computer.
+--   * eye_perf: the beta's frame-rate record (a few rows a player a day), so
+--     the owner learns how school laptops cope: admin_eye_perf() sums it up.
+--   settings 'eye' = {"on": true}   opens the mode to everyone. Without it
+--     the mode is closed and eye_today() names no place. {"on": false,
+--     "testers": ["Name"]} opens it for those players only.
+--   settings 'eye_rules' = {"eye": credits an eye, "cap": credits a day}
+create table if not exists public.eye_places (
+  id integer primary key,
+  name text not null,
+  x integer not null,                      -- the eye's middle, in the map's metres (+X west, +Z north)
+  z integer not null,
+  start boolean not null default false,    -- where every run begins
+  active boolean not null default true
+);
+create table if not exists public.eye_legs (
+  a integer not null,
+  b integer not null,
+  street_m integer not null,               -- from a's eye to b's by street
+  bot_ms integer not null,                 -- the test driver's time from rest (0: too near to be a leg)
+  primary key (a, b)
+);
+create table if not exists public.eye_runs (
+  id uuid primary key default gen_random_uuid(),
+  uid uuid not null,
+  day text not null,
+  device_id text,
+  started_at timestamptz not null default now(),
+  done boolean not null default false,
+  eyes integer,
+  ms integer
+);
+create index if not exists eye_runs_uid on public.eye_runs (uid, started_at desc);
+create table if not exists public.eye_days (
+  day text not null,
+  uid uuid not null,
+  display_name text not null,
+  eyes integer not null default 0,         -- the day's best: most eyes,
+  ms integer not null default 0,           -- then the least time to the last of them
+  runs integer not null default 0,
+  credits integer not null default 0,      -- paid today (against the cap)
+  at timestamptz not null default now(),
+  primary key (day, uid)
+);
+create index if not exists eye_days_board on public.eye_days (day, eyes desc, ms);
+create table if not exists public.eye_perf (
+  id bigint generated always as identity primary key,
+  at timestamptz not null default now(),
+  day text not null,
+  uid uuid not null,
+  preset text,                             -- the graphics preset
+  avg_ms numeric,                          -- the average frame
+  p99_ms numeric,                          -- the worst 1% of frames
+  tris integer,
+  calls integer,
+  mem numeric,                             -- navigator.deviceMemory (GB), when the browser gives it
+  cores integer,                           -- navigator.hardwareConcurrency
+  w integer,
+  h integer,
+  eyes integer,
+  secs integer
+);
+create index if not exists eye_perf_uid on public.eye_perf (uid, day);
+do $$
+declare t text;
+begin
+  foreach t in array array['eye_places', 'eye_legs', 'eye_runs', 'eye_days', 'eye_perf'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists admin_all on public.%I', t);
+    execute format('create policy admin_all on public.%I for all to anon, authenticated using (public.is_admin()) with check (public.is_admin())', t);
+  end loop;
+end $$;
+
+-- EYE-PLACES-BEGIN (made by tools/sim/eye_places.js: do not edit by hand)
+insert into public.eye_places (id, name, x, z, start, active) values
+  (1, 'South Eugene High School', -132, 471, true, true),
+  (2, 'Amazon Pool', -599, -571, false, true),
+  (3, 'Amazon Park', -68, -425, false, true),
+  (4, 'Hilyard Community Center', -537, -388, false, true),
+  (5, 'Roosevelt Middle School', -205, -139, false, true),
+  (6, 'Jack Moore Field', 20, 55, false, true),
+  (7, 'Civic Park', 37, 262, false, true),
+  (8, 'Very Little Theatre', -493, -17, false, true),
+  (9, 'Sundance Natural Foods', -610, -139, false, true),
+  (10, 'Capella Market', 138, -315, false, true),
+  (11, 'Great Harvest Bread Co.', 105, -464, false, true),
+  (12, 'Network Charter School', 250, -425, false, true),
+  (13, 'Safeway', 126, 594, false, true),
+  (14, 'Café Yumm!', 302, 566, false, true),
+  (15, 'Emerald Baptist Church', -486, 497, false, false),
+  (16, 'Peace Lutheran Church', -611, 592, false, false),
+  (17, 'New Hope Christian Fellowship', 589, 596, false, false)
+on conflict (id) do update set name = excluded.name, x = excluded.x, z = excluded.z, start = excluded.start;
+delete from public.eye_places where id > 17;
+delete from public.eye_legs;
+insert into public.eye_legs (a, b, street_m, bot_ms) values
+  (1,2,1433,50539), (1,3,1099,34408), (1,4,1311,49367), (1,5,981,35281), (1,6,607,22333), (1,7,399,16931), (1,8,832,30028), (1,9,1052,41122),
+  (1,10,1166,43761), (1,11,1347,50075), (1,12,1373,49519), (1,13,379,18156), (1,14,527,19150), (1,15,381,14317), (1,16,601,23839), (1,17,842,31642),
+  (2,1,1433,50586), (2,3,1251,43214), (2,4,245,0), (2,5,786,27928), (2,6,1160,40031), (2,7,1367,45881), (2,8,601,21556), (2,9,504,19206),
+  (2,10,1318,43753), (2,11,1500,50067), (2,12,1526,48575), (2,13,1772,58564), (2,14,1861,57750), (2,15,1140,38525), (2,16,1236,39250), (2,17,2178,70236),
+  (3,1,1099,34622), (3,2,1251,42908), (3,4,1130,41742), (3,5,466,18817), (3,6,492,15050), (3,7,700,20858), (3,8,877,35017), (3,9,871,28803),
+  (3,10,651,26886), (3,11,562,25414), (3,12,837,39803), (3,13,1104,33456), (3,14,1194,40900), (3,15,1383,50264), (3,16,1603,60744), (3,17,1510,53386),
+  (4,1,1311,49156), (4,2,245,0), (4,3,1130,41786), (4,5,664,26494), (4,6,1038,38600), (4,7,1246,44450), (4,8,479,20125), (4,9,382,17778),
+  (4,10,1196,42322), (4,11,1378,48636), (4,12,1404,47147), (4,13,1650,57131), (4,14,1740,56322), (4,15,1018,37097), (4,16,1114,37822), (4,17,2056,68806),
+  (5,1,981,35369), (5,2,786,27683), (5,3,466,18864), (5,4,664,26514), (5,6,374,15694), (5,7,582,21547), (5,8,411,19350), (5,9,405,13739),
+  (5,10,533,20553), (5,11,714,26867), (5,12,740,25783), (5,13,986,34228), (5,14,1076,34556), (5,15,918,34603), (5,16,1137,45083), (5,17,1392,47042),
+  (6,1,607,22461), (6,2,1160,40178), (6,3,492,15872), (6,4,1038,39008), (6,5,374,16108), (6,7,208,0), (6,8,785,32289), (6,9,779,26072),
+  (6,10,559,24578), (6,11,741,30892), (6,12,767,30342), (6,13,612,21319), (6,14,739,29831), (6,15,988,33094), (6,16,1208,36761), (6,17,1056,42322),
+  (7,1,399,16964), (7,2,1367,45931), (7,3,700,21067), (7,4,1246,44758), (7,5,582,21858), (7,6,208,0), (7,8,993,38044), (7,9,987,31822),
+  (7,10,767,30336), (7,11,948,36650), (7,12,974,36094), (7,13,404,16097), (7,14,532,23500), (7,15,781,27594), (7,16,1000,31542), (7,17,848,35992),
+  (8,1,832,29736), (8,2,601,21214), (8,3,877,34986), (8,4,479,20042), (8,5,411,19264), (8,6,785,31806), (8,7,993,37656), (8,9,220,0),
+  (8,10,944,35783), (8,11,1125,42097), (8,12,1151,40694), (8,13,1211,44350), (8,14,1359,44161), (8,15,625,24042), (8,16,730,25261), (8,17,1674,57128),
+  (9,1,1052,40861), (9,2,504,18861), (9,3,871,28733), (9,4,382,17694), (9,5,405,13608), (9,6,779,25544), (9,7,987,31400), (9,8,220,0),
+  (9,10,938,29178), (9,11,1119,35492), (9,12,1145,33972), (9,13,1391,44075), (9,14,1481,43172), (9,15,760,28753), (9,16,856,29478), (9,17,1797,55653),
+  (10,1,1166,43719), (10,2,1318,43281), (10,3,651,26808), (10,4,1196,42111), (10,5,533,20381), (10,6,559,24039), (10,7,767,29897), (10,8,944,35661),
+  (10,9,938,29078), (10,11,182,0), (10,12,223,0), (10,13,1070,38767), (10,14,901,26428), (10,15,1450,50914), (10,16,1670,61397), (10,17,1217,38914),
+  (11,1,1347,50056), (11,2,1500,49617), (11,3,562,24692), (11,4,1378,48447), (11,5,714,26717), (11,6,741,30375), (11,7,948,36233), (11,8,1125,41997),
+  (11,9,1119,35414), (11,10,182,0), (11,12,275,0), (11,13,1251,45036), (11,14,1083,32689), (11,15,1632,57247), (11,16,1851,67731), (11,17,1399,45175),
+  (12,1,1373,49314), (12,2,1526,47939), (12,3,837,38878), (12,4,1404,46769), (12,5,740,25458), (12,6,767,29633), (12,7,974,35492), (12,8,1151,40411),
+  (12,9,1145,33708), (12,10,223,0), (12,11,275,0), (12,13,1252,52917), (12,14,1083,40822), (12,15,1658,55664), (12,16,1877,66147), (12,17,1359,58764),
+  (13,1,379,18211), (13,2,1772,58461), (13,3,1104,33517), (13,4,1650,57292), (13,5,986,34389), (13,6,612,21444), (13,7,404,16111), (13,8,1211,44744),
+  (13,9,1391,44353), (13,10,1070,39361), (13,11,1251,45611), (13,12,1252,53353), (13,14,204,0), (13,15,707,23347), (13,16,737,20797), (13,17,463,15144),
+  (14,1,527,19258), (14,2,1861,57417), (14,3,1194,40967), (14,4,1740,56247), (14,5,1076,34525), (14,6,739,30144), (14,7,532,23764), (14,8,1359,44589),
+  (14,9,1481,43214), (14,10,901,26972), (14,11,1083,33219), (14,12,1083,41250), (14,13,204,0), (14,15,908,28558), (14,16,941,26142), (14,17,316,12903),
+  (15,1,381,14358), (15,2,1140,38469), (15,3,1383,50583), (15,4,1018,37300), (15,5,918,34864), (15,6,988,32961), (15,7,781,27556), (15,8,625,24342),
+  (15,9,760,29114), (15,10,1450,51381), (15,11,1632,57694), (15,12,1658,56294), (15,13,707,23394), (15,14,908,28472), (15,16,221,0), (15,17,1171,32528),
+  (16,1,601,23669), (16,2,1236,39072), (16,3,1603,60878), (16,4,1114,37900), (16,5,1137,45158), (16,6,1208,36719), (16,7,1000,31386), (16,8,730,25383),
+  (16,9,856,29717), (16,10,1670,61675), (16,11,1851,67989), (16,12,1877,66586), (16,13,737,20614), (16,14,941,26064), (16,15,221,0), (16,17,1201,29494),
+  (17,1,842,31453), (17,2,2178,69444), (17,3,1510,52994), (17,4,2056,68275), (17,5,1392,46553), (17,6,1056,42172), (17,7,848,35792), (17,8,1674,57261),
+  (17,9,1797,55242), (17,10,1217,39000), (17,11,1399,45247), (17,12,1359,59244), (17,13,463,14914), (17,14,316,12781), (17,15,1171,32222), (17,16,1201,29414);
+-- EYE-PLACES-END
+
+create or replace function public._eye_on(p_name text) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select coalesce((select coalesce((value ->> 'on')::boolean, false) or coalesce(value -> 'testers', '[]'::jsonb) ? p_name
+                   from public.settings where key = 'eye'), false)
+$$;
+create or replace function public._eye_rule(p_key text, p_default integer) returns integer
+language sql stable security definer set search_path = public, pg_temp as $$
+  select greatest(0, coalesce((select (value ->> p_key)::integer from public.settings where key = 'eye_rules'), p_default))
+$$;
+-- the whole numbers a day's choices are drawn from (well mixed: a day's eyes say nothing about the next day's)
+create or replace function public._eye_h(p_day text, k integer) returns bigint
+language sql immutable as $$ select ('x' || substr(md5('eye:' || p_day || ':' || k), 1, 8))::bit(32)::bigint $$;
+-- The day's eyes, in order: [{k, id, name, x, z, r, t}] (r: the eye's radius
+-- in metres; t: the seconds allowed from the eye before). The same sums as
+-- tools/sim/eye_seq.js, which the tests hold against this.
+create or replace function public._eye_seq(p_day text) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare prev integer; prev2 integer := 0; k integer; pick integer; ids integer[];
+  o jsonb := '[]'::jsonb; pl public.eye_places; bot integer;
+begin
+  select id into prev from public.eye_places where start order by id limit 1;
+  if prev is null then return o; end if;
+  for k in 1..12 loop
+    select array_agg(l.b order by l.b) into ids from public.eye_legs l join public.eye_places q on q.id = l.b and q.active
+      where l.a = prev and l.b <> prev2 and l.bot_ms > 0 and l.street_m between 350 + 25 * (k - 1) and 860 + 30 * (k - 1);
+    -- (nothing at that distance from here: the three nearest that are 350 m off or more)
+    if ids is null then
+      select array_agg(n.b order by n.b) into ids from (select l.b from public.eye_legs l join public.eye_places q on q.id = l.b and q.active
+        where l.a = prev and l.bot_ms > 0 and l.street_m >= 350 order by l.street_m, l.b limit 3) n;
+    end if;
+    exit when ids is null;
+    pick := ids[1 + (public._eye_h(p_day, k) % array_length(ids, 1))::integer];
+    select * into pl from public.eye_places where id = pick;
+    select bot_ms into bot from public.eye_legs where a = prev and b = pick;
+    o := o || jsonb_build_array(jsonb_build_object('k', k, 'id', pl.id, 'name', pl.name, 'x', pl.x, 'z', pl.z,
+      'r', greatest(15, 45 - round(30.0 * (k - 1) / 9)::integer),
+      't', greatest(8, round(bot / 1000.0 * 1.6 * power(0.92, k - 1), 1))));
+    prev2 := prev; prev := pick;
+  end loop;
+  return o;
+end $$;
+-- a day's board for a player: the ten best (most eyes, then the least time),
+-- their own best and place, and the driver just above them
+create or replace function public._eye_board(p_day text, p_uid uuid) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare me public.eye_days; nx jsonb;
+begin
+  select * into me from public.eye_days where day = p_day and uid = p_uid;
+  select jsonb_build_object('name', x.display_name, 'eyes', x.eyes, 'ms', x.ms) into nx
+    from public.eye_days x join public.profiles pr on pr.id = x.uid and not pr.banned
+    where x.day = p_day and x.uid <> p_uid and (me.uid is null or x.eyes > me.eyes or (x.eyes = me.eyes and x.ms < me.ms))
+    order by x.eyes, x.ms desc, x.at desc limit 1;
+  return jsonb_build_object(
+    'top', coalesce((select jsonb_agg(jsonb_build_object('uid', e.uid, 'name', e.display_name, 'eyes', e.eyes, 'ms', e.ms) order by e.eyes desc, e.ms, e.at)
+      from (select x.* from public.eye_days x join public.profiles pr on pr.id = x.uid and not pr.banned
+            where x.day = p_day order by x.eyes desc, x.ms, x.at limit 10) e), '[]'::jsonb),
+    'mine', case when me.uid is null then null else jsonb_build_object('eyes', me.eyes, 'ms', me.ms) end,
+    'rank', case when me.uid is null then null else (select count(*) + 1 from public.eye_days x
+      where x.day = p_day and (x.eyes > me.eyes or (x.eyes = me.eyes and x.ms < me.ms))) end,
+    'next', nx);
+end $$;
+
+-- Today's storm and everything the game shows about it. Closed (the switch),
+-- it says only that: no place is named before the mode opens.
+create or replace function public.eye_today() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare p public.profiles := public._player(); d text := public._daily_today(); st public.eye_places;
+begin
+  if not public._eye_on(p.display_name) then return jsonb_build_object('on', false); end if;
+  select * into st from public.eye_places where start order by id limit 1;
+  return jsonb_build_object('on', true, 'day', d, 'map', 'eugene',
+    'start', jsonb_build_object('id', st.id, 'name', st.name, 'x', st.x, 'z', st.z),
+    'eyes', public._eye_seq(d), 'grace', 3, 'beat', 2,
+    'credits', coalesce((select credits from public.eye_days where day = d and uid = p.id), 0),
+    'cap', public._eye_rule('cap', 60), 'pay', public._eye_rule('eye', 3)) || public._eye_board(d, p.id);
+end $$;
+
+-- A ticket, asked for as the car sets off. p_day is the day whose eyes the
+-- game holds: if the day has turned, the game is told and asks again.
+create or replace function public.start_eye(p_day text default null, p_device text default null, p_fp text default null) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare p public.profiles := public._player(); rid uuid; d text := public._daily_today(); dev text := null;
+begin
+  if not public._eye_on(p.display_name) then return jsonb_build_object('ok', false, 'error', 'closed', 'message', 'Eye of the Storm isn''t open yet.'); end if;
+  if not public._may_play(p.id) then return jsonb_build_object('ok', false, 'message', 'aiPolytrack is closed right now.'); end if;
+  if p_day is not null and p_day <> d then
+    return jsonb_build_object('ok', false, 'error', 'day', 'day', d, 'message', 'A new day has begun: the storm has new eyes.');
+  end if;
+  if p_device is not null then
+    if public._see_device(p_device, p_fp) then
+      return jsonb_build_object('ok', false, 'error', 'blocked', 'message', 'This computer is blocked from setting times.');
+    end if;
+    if p_device ~ '^[a-f0-9]{32}$' then dev := p_device; end if;
+  end if;
+  perform pg_advisory_xact_lock(hashtext('run:' || p.id::text));
+  if (select count(*) from public.eye_runs where uid = p.id and started_at > now() - interval '1 hour') >= 120 then
+    return jsonb_build_object('ok', false, 'message', 'Take a break: that''s a lot of runs this hour.');
+  end if;
+  delete from public.eye_runs where id in (select id from public.eye_runs where started_at < now() - interval '2 days' limit 200);
+  delete from public.eye_days where day in (select distinct day from public.eye_days where at < now() - interval '60 days' limit 5);
+  delete from public.eye_perf where id in (select id from public.eye_perf where at < now() - interval '90 days' limit 200);
+  -- one run at a time: a new one ends any other still open
+  update public.eye_runs set done = true where uid = p.id and not done;
+  insert into public.eye_runs (uid, day, device_id) values (p.id, d, dev) returning id into rid;
+  return jsonb_build_object('ok', true, 'run', rid, 'day', d);
+end $$;
+
+-- The end of a run: p_eyes reached, and in p_stats the game's clock at the
+-- last of them (ms) and the frame-rate record (perf). See the top of this
+-- section for what is checked and paid.
+create or replace function public.finish_eye(p_run uuid, p_eyes integer, p_stats jsonb default null) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare p public.profiles := public._player(); r public.eye_runs; el numeric; seq jsonb; k integer; e jsonb; st public.eye_places;
+  px numeric; pz numeric; pr numeric := 45; t_min numeric := 0; t_max numeric := 0; t_last numeric := 0; d numeric; v_ms integer := 0;
+  c_grace constant numeric := 3; c_beat constant numeric := 2; c_vmax constant numeric := 70;
+  old public.eye_days; better boolean; paid_today integer := 0; cap integer; rate integer; kc integer := 0; xp integer := 0;
+  earns boolean; counted boolean := false; pf jsonb;
+  today text := to_char(now() at time zone 'America/Los_Angeles', 'YYYYMMDD');
+  v_pass integer; v_streak integer := 0; g_day text; streak_bonus integer := 0; streak_box boolean := false;
+begin
+  perform pg_advisory_xact_lock(hashtext('credits:' || p.id::text));
+  select * into r from public.eye_runs where id = p_run and uid = p.id for update;
+  if not found or r.done then return jsonb_build_object('ok', false, 'message', 'That run wasn''t registered.'); end if;
+  update public.eye_runs set done = true where id = r.id;
+  if r.day <> public._daily_today() then
+    return jsonb_build_object('ok', false, 'error', 'day', 'message', 'That run was in yesterday''s storm: today has new eyes.');
+  end if;
+  el := extract(epoch from (now() - r.started_at));
+  seq := public._eye_seq(r.day);
+  begin
+    v_ms := least(greatest(coalesce((p_stats ->> 'ms')::numeric, 0), 0), 3600000)::integer;
+  exception when others then
+    return jsonb_build_object('ok', false, 'message', 'That run''s numbers couldn''t be read.');
+  end;
+  if p_eyes is null or p_eyes < 0 or p_eyes > jsonb_array_length(seq) or el > 1800 then
+    return jsonb_build_object('ok', false, 'message', 'Those eyes don''t fit today''s storm.');
+  end if;
+  -- the least and the most real time p_eyes eyes can take
+  select * into st from public.eye_places where start order by id limit 1;
+  px := st.x; pz := st.z;
+  for k in 0..p_eyes - 1 loop
+    e := seq -> k;
+    d := sqrt(power((e ->> 'x')::numeric - px, 2) + power((e ->> 'z')::numeric - pz, 2));
+    t_min := t_min + greatest(0, d - pr - (e ->> 'r')::numeric) / c_vmax;
+    t_max := t_max + (e ->> 't')::numeric + c_grace + c_beat;
+    px := (e ->> 'x')::numeric; pz := (e ->> 'z')::numeric; pr := (e ->> 'r')::numeric;
+  end loop;
+  -- (and the leg the run ended on: its whole time and the three seconds outside)
+  if p_eyes < jsonb_array_length(seq) then t_last := (seq -> p_eyes ->> 't')::numeric + c_grace; end if;
+  if p_eyes = 0 then v_ms := 0; end if;
+  if el < t_min - 1 or v_ms < t_min * 1000 - 1000 or v_ms > el * 1000 + 10000 then
+    if el < t_min - 1 or v_ms < t_min * 1000 - 1000 then
+      perform public._sec_event('eye run', p.display_name, coalesce(r.device_id, ''), '', coalesce(public._client_ip(), ''),
+        'An Eye of the Storm run claimed ' || p_eyes || ' eyes in ' || round(el, 1) || ' s of real time (its clock said ' || round(v_ms / 1000.0, 1) ||
+        ' s); a car needs ' || round(t_min, 1) || ' s at the very least. It was refused.');
+    end if;
+    return jsonb_build_object('ok', false, 'message', 'Those eyes don''t fit the time the run took.');
+  end if;
+  if el > t_max + t_last + 6 + public._run_slack((t_max + t_last) * 1000) / 1000.0 then
+    if el > (t_max + t_last) * 1.5 + 6 and el < 900 then
+      perform public._sec_event('slow motion', p.display_name, coalesce(r.device_id, ''), '', coalesce(public._client_ip(), ''),
+        'An Eye of the Storm run reached ' || p_eyes || ' eyes, which the storm allows ' || round(t_max + t_last, 1) || ' s for, but took ' ||
+        round(el, 1) || ' s of real time (' || round((t_max + t_last) / el, 2) || 'x speed). It was refused.');
+    end if;
+    return jsonb_build_object('ok', false, 'slow', true, 'message',
+      'Not counted: the run took longer in real time than the storm allows, so the game was running slow.');
+  end if;
+  -- (the tie-break can't be a shorter time than the real clock leaves room for)
+  if p_eyes > 0 then
+    v_ms := greatest(v_ms, ((el - t_last - c_beat - 8 - public._run_slack(el * 1000) / 1000.0) * 1000)::integer);
+  end if;
+  update public.eye_runs set eyes = p_eyes, ms = v_ms where id = r.id;
+  xp := 5 * p_eyes;
+  if xp > 0 then perform public._add_xp(p.id, xp); end if;
+  -- the day's best: most eyes, then the least time
+  select * into old from public.eye_days where day = r.day and uid = p.id;
+  better := old.uid is null or p_eyes > old.eyes or (p_eyes = old.eyes and v_ms < old.ms);
+  insert into public.eye_days as x (day, uid, display_name, eyes, ms, runs) values (r.day, p.id, p.display_name, p_eyes, v_ms, 1)
+    on conflict (day, uid) do update set eyes = case when better then excluded.eyes else x.eyes end, ms = case when better then excluded.ms else x.ms end,
+      runs = x.runs + 1, display_name = excluded.display_name, at = case when better then now() else x.at end
+    returning credits into paid_today;
+  earns := r.device_id is not null;
+  cap := public._eye_rule('cap', 60); rate := public._eye_rule('eye', 3);
+  if earns then
+    kc := least(rate * p_eyes, greatest(cap - paid_today, 0));
+    if kc > 0 then
+      insert into public.credit_events (uid, delta, kind, note) values (p.id, kc, 'eye', 'day ' || r.day || ' run ' || r.id::text);
+      paid_today := paid_today + kc;
+      update public.eye_days set credits = paid_today where day = r.day and uid = p.id;
+    end if;
+  end if;
+  -- two eyes or more count for the Race Pass and the streak, as a finished
+  -- season run does (the streak's rules are finish_run's: keep them the same)
+  if earns and p_eyes >= 2 then
+    counted := true;
+    insert into public.garage (uid) values (p.id) on conflict (uid) do nothing;
+    update public.garage set pass_runs = case when pass_season is distinct from public._pass_season() then 1 else pass_runs + 1 end,
+      pass_season = public._pass_season() where uid = p.id returning pass_runs, streak, streak_day into v_pass, v_streak, g_day;
+    if g_day is distinct from today then
+      v_streak := case when public._streak_alive(g_day, today) then coalesce(v_streak, 0) + 1 else 1 end;
+      update public.garage set streak = v_streak, streak_day = today, best_streak = greatest(best_streak, v_streak) where uid = p.id;
+      if not exists (select 1 from public.credit_events where uid = p.id and kind = 'streak' and note = 'day ' || today) then
+        streak_bonus := least(v_streak, 7) * 25;
+        perform public._add_xp(p.id, 20);
+        insert into public.credit_events (uid, delta, kind, note) values (p.id, streak_bonus, 'streak', 'day ' || today);
+        if v_streak % 7 = 0 then
+          update public.garage set free_boxes = free_boxes + 1 where uid = p.id;
+          streak_box := true;
+        end if;
+      end if;
+    end if;
+  end if;
+  -- the beta's frame-rate record: a few rows a player a day, every number bounded
+  pf := p_stats -> 'perf';
+  if jsonb_typeof(pf) = 'object' and (select count(*) from public.eye_perf where uid = p.id and day = r.day) < 6 then
+    begin
+      insert into public.eye_perf (day, uid, preset, avg_ms, p99_ms, tris, calls, mem, cores, w, h, eyes, secs)
+      values (r.day, p.id, left(regexp_replace(coalesce(pf ->> 'preset', ''), '[^a-z0-9]', '', 'g'), 12),
+        least(greatest((pf ->> 'avg')::numeric, 0), 10000), least(greatest((pf ->> 'p99')::numeric, 0), 10000),
+        least(greatest((pf ->> 'tris')::numeric, 0), 100000000)::integer, least(greatest((pf ->> 'calls')::numeric, 0), 1000000)::integer,
+        least(greatest((pf ->> 'mem')::numeric, 0), 1024), least(greatest((pf ->> 'cores')::numeric, 0), 1024)::integer,
+        least(greatest((pf ->> 'w')::numeric, 0), 20000)::integer, least(greatest((pf ->> 'h')::numeric, 0), 20000)::integer,
+        p_eyes, least(el, 1800)::integer);
+    exception when others then null;
+    end;
+  end if;
+  return jsonb_build_object('ok', true, 'day', r.day, 'eyes', p_eyes, 'ms', v_ms, 'improved', better,
+    'xp', xp, 'xp_total', coalesce((select g.xp from public.garage g where g.uid = p.id), 0),
+    'credits', kc, 'credits_today', paid_today, 'cap', cap, 'earns', earns, 'counted', counted, 'pass_runs', public._pass_old(v_pass), 'pass_done', v_pass,
+    'streak', v_streak, 'streak_bonus', streak_bonus, 'streak_box', streak_box, 'balance', public._balance(p.id))
+    || public._eye_board(r.day, p.id);
+end $$;
+
+-- For the owner: how computers cope with the open-world map, by graphics
+-- preset (the middle player's frame rate, and the worst 1% of frames).
+create or replace function public.admin_eye_perf() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+  perform public._require_admin();
+  return jsonb_build_object(
+    'runs', (select count(*) from public.eye_perf), 'players', (select count(distinct uid) from public.eye_perf),
+    'presets', coalesce((select jsonb_agg(to_jsonb(q) order by q.preset) from (
+      select coalesce(nullif(preset, ''), '?') as preset, count(*) as runs, count(distinct uid) as players,
+        round((1000.0 / nullif(percentile_cont(0.5) within group (order by avg_ms), 0))::numeric, 1) as median_fps,
+        round((1000.0 / nullif(percentile_cont(0.9) within group (order by avg_ms), 0))::numeric, 1) as slowest_tenth_fps,
+        round((percentile_cont(0.5) within group (order by p99_ms))::numeric, 1) as median_worst_ms,
+        round((percentile_cont(0.5) within group (order by tris))::numeric) as median_tris,
+        count(*) filter (where avg_ms > 33.4) as runs_under_30fps
+      from public.eye_perf where avg_ms > 0 group by 1) q), '[]'::jsonb),
+    'players_under_30fps', (select count(*) from (select uid from public.eye_perf where avg_ms > 0 group by uid
+      having percentile_cont(0.5) within group (order by avg_ms) > 33.4) z));
 end $$;
 
 -- ---------------------------------------------- limited items and auctions
@@ -3779,7 +5542,7 @@ begin
   perform public._trusted(p);
   perform public._trader(p);
   select * into it from public.items where id = p_item;
-  if not found or it.source = 'money' then raise exception 'That can''t be auctioned.' using errcode = 'P0001'; end if;
+  if not found or it.source in ('money', 'earned') then raise exception 'That can''t be auctioned.' using errcode = 'P0001'; end if;
   if p_start is null or p_start < 1 or p_start > 100000000 then raise exception 'Pick a starting price.' using errcode = 'P0001'; end if;
   -- Never below what the game itself pays for the item: a 1-credit auction
   -- was only ever a way to hand items to another account.
@@ -4204,6 +5967,9 @@ begin
   if p_days is null or p_days not between 1 and 30 then
     return jsonb_build_object('ok', false, 'error', 'Pick 1 to 30 days.');
   end if;
+  if public._map_closed(p_course) then
+    return jsonb_build_object('ok', false, 'error', 'That map isn''t open yet.');
+  end if;
   if not exists (select 1 from public.ghosts where uid = p.id and course_id = p_course) then
     return jsonb_build_object('ok', false, 'error', 'You have no run on this map to hide.');
   end if;
@@ -4452,15 +6218,19 @@ begin
   perform public._require_admin();
   delete from public.best_flags where uid = p_uid and course_id = p_course;
 end $$;
--- the time is not fine: it goes, with its ghost
+-- the time is not fine: it goes, with its ghost, the medals it earned and
+-- the credits those medals paid
 create or replace function public.admin_remove_best(p_uid uuid, p_course text) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
+declare back integer;
 begin
   perform public._require_admin();
+  back := public._medals_take_back(p_uid, p_course);
   delete from public.bests where uid = p_uid and course_id = p_course;
   delete from public.ghosts where uid = p_uid and course_id = p_course;
   delete from public.best_flags where uid = p_uid and course_id = p_course;
-  perform public._log('remove time', (select display_name from public.profiles where id = p_uid), p_course);
+  perform public._log('remove time', (select display_name from public.profiles where id = p_uid),
+    p_course || case when back > 0 then ' (' || back || ' medal credits taken back)' else '' end);
 end $$;
 -- a held daily: pay the winner, or refuse (the time is removed and nobody
 -- is paid for that day)
@@ -4507,6 +6277,7 @@ begin
     select display_name into nm from public.profiles where id = auth.uid();
     if nm is null or new.uid is distinct from auth.uid() then return null; end if;
     if length(new.data::text) > 4000 or length(coalesce(new.course_id, '')) > 24 then return null; end if;
+    if public._map_closed(new.course_id) then return null; end if;      -- a season map that isn't open yet
     new.display_name := nm;
     new.created_at := now();
     new.legacy_id := null;
@@ -4606,6 +6377,7 @@ begin
   perform public._require_admin();
   delete from public.bests where uid = p_uid; get diagnostics added = row_count; n := n + added;
   delete from public.ghosts where uid = p_uid; get diagnostics added = row_count; n := n + added;
+  delete from public.medals where uid = p_uid;
   delete from public.credit_events where uid = p_uid; get diagnostics added = row_count; n := n + added;
   delete from public.run_log where uid = p_uid; get diagnostics added = row_count; n := n + added;
   delete from public.race_entries where uid = p_uid; get diagnostics added = row_count; n := n + added;
@@ -4795,6 +6567,524 @@ begin
   return v;
 end $$;
 
+-- ------------------------------------------------------------- careers
+-- A player's career, for the trophy room and its statistics: your own
+-- (p_uid empty) or another player's. Read-only. Another player's holds only
+-- what the boards and profile cards already show of them: nothing about
+-- credits, purchases, computers or sign-ins, and not their day-by-day play.
+-- A suspended player has no room (null). A map that is not open yet is
+-- never named or counted. Lifetime totals come from counters the game has
+-- always kept (garage.total, best_streak); 'days' and 'fav' come from the
+-- runs table, which keeps about two weeks, and say so ('window_days').
+create or replace function public.my_career(p_uid uuid default null) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare p public.profiles := public._player(); t public.profiles; own boolean; g public.garage;
+  d text := to_char(now() at time zone 'America/Los_Angeles', 'YYYYMMDD');
+  ids text[] := public._season_maps(); R jsonb := public._pass_rules(); res jsonb; v_tiers jsonb; v_stars integer;
+begin
+  select * into t from public.profiles where id = coalesce(p_uid, p.id);
+  if not found then return null; end if;
+  own := t.id = p.id;
+  if t.banned and not exists (select 1 from public.account_bans b where b.uid = t.id and b.until is not null and b.until <= now()) then
+    return null;
+  end if;
+  select * into g from public.garage where uid = t.id;
+  -- every medal ever earned, by the best tier on each map (a hidden time's medals count for nothing)
+  select jsonb_build_array(count(*) filter (where x.top = 1), count(*) filter (where x.top = 2),
+                           count(*) filter (where x.top = 3), count(*) filter (where x.top = 4)),
+         coalesce(sum(x.top), 0)::integer
+    into v_tiers, v_stars
+  from (select md.course_id, max(md.tier)::integer as top
+        from public.medals md
+        join public.bests b on b.uid = md.uid and b.course_id = md.course_id and not b.banned
+        where md.uid = t.id and not public._map_closed(md.course_id)
+        group by md.course_id) x;
+  res := jsonb_build_object(
+    'uid', t.id, 'name', t.display_name, 'own', own, 'season', public._season_now(),
+    'since', (extract(epoch from t.created_at) * 1000)::bigint,
+    'runs', coalesce(g.total, 0),
+    'level', public._level(coalesce(g.xp, 0)),
+    'streak', case when public._streak_alive(g.streak_day, d) then coalesce(g.streak, 0) else 0 end,
+    'best_streak', coalesce(g.best_streak, 0),
+    'maps', (select count(*) from public.bests b where b.uid = t.id and not b.banned
+             and b.course_id ~ '^(c|s[0-9]+[a-z]+)[0-9]+$' and not public._map_closed(b.course_id)),
+    'seasons', (select count(distinct coalesce(substring(b.course_id from '^(s[0-9]+)'), 's1')) from public.bests b
+                where b.uid = t.id and not b.banned and b.course_id ~ '^(c|s[0-9]+[a-z]+)[0-9]+$' and not public._map_closed(b.course_id)),
+    'medals', v_tiers, 'stars', v_stars,
+    -- this season's open maps in order, with the best medal on each (0: none yet)
+    'wall', coalesce((select jsonb_agg(jsonb_build_object('id', u.id, 'tier', coalesce(m.top, 0),
+                               'at', (extract(epoch from m.at) * 1000)::bigint) order by u.ord)
+                      from unnest(ids) with ordinality u(id, ord)
+                      left join (select md.course_id, max(md.tier)::integer as top, max(md.at) as at
+                                 from public.medals md
+                                 join public.bests b on b.uid = md.uid and b.course_id = md.course_id and not b.banned
+                                 where md.uid = t.id group by md.course_id) m on m.course_id = u.id), '[]'::jsonb),
+    'pots', coalesce((select jsonb_agg(jsonb_build_object('season', w.season, 'pot', w.pot, 'label', w.label, 'amount', w.amount,
+                               'at', (extract(epoch from w.paid_at) * 1000)::bigint) order by w.season, w.pot)
+                      from public.season_pot_wins w where w.uid = t.id), '[]'::jsonb),
+    'escape', (select jsonb_build_object('best_m', e.best_m, 'at', (extract(epoch from e.at) * 1000)::bigint,
+                        'today_m', coalesce((select ed.best_m from public.escape_days ed where ed.uid = t.id and ed.day = d), 0))
+               from public.escape_best e where e.uid = t.id),
+    'eye', (select jsonb_build_object('eyes', y.eyes, 'ms', y.ms, 'day', y.day,
+                     'today', coalesce((select yd.eyes from public.eye_days yd where yd.uid = t.id and yd.day = d), 0))
+            from public.eye_days y where y.uid = t.id and y.eyes > 0 order by y.eyes desc, y.ms, y.day limit 1),
+    'pass', jsonb_build_object('tiers', (R ->> 'tiers')::int,
+              'tier', public._pass_tier(coalesce(case when g.pass_season = public._pass_season() then g.pass_runs else 0 end, 0))),
+    'tracks', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'name', x.name, 'w', x.width, 'pieces', x.pieces, 'len', x.len_m,
+                                 'drivers', (select count(*) from public.bests b where b.course_id = 'u' || x.id and not b.banned)) order by x.created_at)
+                        from (select * from public.user_tracks ut where ut.uid = t.id and ut.is_public order by ut.created_at limit 3) x), '[]'::jsonb));
+  if own then
+    res := res || jsonb_build_object(
+      'window_days', 14,
+      'days', coalesce((select jsonb_agg(jsonb_build_object('day', x.day, 'runs', x.n) order by x.day)
+                        from (select to_char(r.started_at at time zone 'America/Los_Angeles', 'YYYYMMDD') as day, count(*)::integer as n
+                              from public.runs r where r.uid = t.id and r.counted and r.started_at > now() - interval '14 days'
+                              group by 1) x), '[]'::jsonb),
+      'fav', (select jsonb_build_object('id', x.course_id, 'runs', x.n)
+              from (select r.course_id, count(*)::integer as n from public.runs r
+                    where r.uid = t.id and r.counted and r.started_at > now() - interval '14 days'
+                      and r.course_id = any(ids)
+                    group by r.course_id order by count(*) desc, r.course_id limit 1) x));
+  end if;
+  return res;
+end $$;
+
+-- ------------------------------------------- how much the game is played
+-- For the admin page's dashboard. The tickets a run starts with are not kept
+-- long (runs: two weeks; escape_runs and eye_runs: two days), so what the
+-- charts need of them is written down here, a line a day:
+--   stat_days   a day (Pacific) and a kind: runs started, finished, counted
+--               part-runs, players, and players whose account was new that day.
+--               kind: season, daily, pot, track (a player's own), escape, eye,
+--               and 'all' (every kind; its players are counted once each).
+--               src: 'runs' (from the tickets) or 'log' (days older than the
+--               tickets, read once from run_log, the game's own notes: a
+--               player writes those, so they are a guide and no more).
+--   stat_hours  the same by the hour of the day (0 to 23, Pacific).
+--   stat_seen   who played on which day, so a week's or a month's players
+--               are counted once each (days' figures cannot be added up).
+-- Nobody but these functions reads the three tables: row level security is
+-- on and there is no policy. _stat_roll() fills them; the admin functions
+-- call it before they read. A figure only ever grows (greatest), so running
+-- it again changes nothing, and a day keeps its figures after its tickets
+-- are gone. There is no timer in this database: a day's Escape and Eye of
+-- the Storm figures are only kept if the admin page was opened within two
+-- days of it.
+create table if not exists public.stat_days (
+  day date not null,
+  kind text not null,
+  runs integer not null default 0,
+  finishes integer not null default 0,
+  partials integer not null default 0,
+  players integer not null default 0,
+  new_players integer not null default 0,
+  src text not null default 'runs',
+  primary key (day, kind)
+);
+create table if not exists public.stat_hours (
+  day date not null,
+  hour smallint not null check (hour between 0 and 23),
+  kind text not null,
+  runs integer not null default 0,
+  finishes integer not null default 0,
+  partials integer not null default 0,
+  players integer not null default 0,
+  primary key (day, hour, kind)
+);
+create table if not exists public.stat_seen (
+  day date not null,
+  uid uuid not null,
+  primary key (day, uid)
+);
+create index if not exists stat_seen_uid on public.stat_seen (uid, day);
+alter table public.stat_days enable row level security;
+alter table public.stat_hours enable row level security;
+alter table public.stat_seen enable row level security;
+create index if not exists credit_events_created on public.credit_events (created_at);
+create index if not exists profiles_created on public.profiles (created_at);
+create index if not exists escape_runs_started on public.escape_runs (started_at);
+create index if not exists eye_runs_started on public.eye_runs (started_at);
+create index if not exists medals_at on public.medals (at);
+
+create or replace function public._stat_kind(p_course text) returns text
+language sql immutable as $$
+  select case when p_course ~ '^d[0-9]{8}$' then 'daily' when p_course ~ '^p[0-9]{8}$' then 'pot'
+              when p_course ~ '^u[0-9]+$' then 'track' else 'season' end
+$$;
+-- every run started in a stretch of time, whatever the mode
+create or replace function public._stat_starts(p_from timestamptz, p_to timestamptz default 'infinity')
+returns table (uid uuid, at timestamptz, kind text, fin boolean, part boolean)
+language sql stable security definer set search_path = public, pg_temp as $$
+  select r.uid, r.started_at, public._stat_kind(r.course_id), r.status = 'done' and not r.partial, r.partial
+    from public.runs r where r.started_at >= p_from and r.started_at < p_to
+  union all
+  select e.uid, e.started_at, 'escape', e.done, false from public.escape_runs e where e.started_at >= p_from and e.started_at < p_to
+  union all
+  select y.uid, y.started_at, 'eye', y.done, false from public.eye_runs y where y.started_at >= p_from and y.started_at < p_to
+$$;
+
+create or replace function public._stat_roll() returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare last date; t0 timestamptz := '-infinity'; l0 date; first_use boolean;
+begin
+  perform pg_advisory_xact_lock(778312);
+  first_use := not exists (select 1 from public.stat_days);
+  select max(day) into last from public.stat_days where kind = 'all' and src = 'runs';
+  -- the last day written and the one before it again (a run can finish late)
+  if last is not null then
+    t0 := ((least(last, (now() at time zone 'America/Los_Angeles')::date) - 1)::timestamp at time zone 'America/Los_Angeles');
+  end if;
+  insert into public.stat_days as d (day, kind, runs, finishes, partials, players, new_players, src)
+  select s.l::date, coalesce(s.kind, 'all'), count(*), count(*) filter (where s.fin), count(*) filter (where s.part),
+         count(distinct s.uid), count(distinct s.uid) filter (where (p.created_at at time zone 'America/Los_Angeles')::date = s.l::date), 'runs'
+  from (select x.uid, x.kind, x.fin, x.part, (x.at at time zone 'America/Los_Angeles') as l from public._stat_starts(t0) x) s
+  left join public.profiles p on p.id = s.uid
+  group by grouping sets ((s.l::date, s.kind), (s.l::date))
+  on conflict (day, kind) do update set runs = greatest(d.runs, excluded.runs), finishes = greatest(d.finishes, excluded.finishes),
+    partials = greatest(d.partials, excluded.partials), players = greatest(d.players, excluded.players),
+    new_players = greatest(d.new_players, excluded.new_players), src = 'runs';
+  insert into public.stat_hours as d (day, hour, kind, runs, finishes, partials, players)
+  select s.l::date, extract(hour from s.l)::smallint, coalesce(s.kind, 'all'), count(*), count(*) filter (where s.fin),
+         count(*) filter (where s.part), count(distinct s.uid)
+  from (select x.uid, x.kind, x.fin, x.part, (x.at at time zone 'America/Los_Angeles') as l from public._stat_starts(t0) x) s
+  group by grouping sets ((s.l::date, extract(hour from s.l)::smallint, s.kind), (s.l::date, extract(hour from s.l)::smallint))
+  on conflict (day, hour, kind) do update set runs = greatest(d.runs, excluded.runs), finishes = greatest(d.finishes, excluded.finishes),
+    partials = greatest(d.partials, excluded.partials), players = greatest(d.players, excluded.players);
+  insert into public.stat_seen (day, uid)
+  select distinct (x.at at time zone 'America/Los_Angeles')::date, x.uid from public._stat_starts(t0) x
+  on conflict do nothing;
+  if not first_use then return; end if;
+  -- the first time: the days before the tickets begin, from the game's own notes
+  select min(day) into l0 from public.stat_days where src = 'runs';
+  insert into public.stat_days as d (day, kind, runs, finishes, partials, players, new_players, src)
+  select s.l::date, coalesce(s.kind, 'all'), count(*), count(*) filter (where s.fin), 0,
+         count(distinct s.uid), count(distinct s.uid) filter (where (p.created_at at time zone 'America/Los_Angeles')::date = s.l::date), 'log'
+  from (select g.uid, public._stat_kind(g.course_id) as kind, coalesce(g.outcome, 'finished') = 'finished' as fin,
+               (g.created_at at time zone 'America/Los_Angeles') as l
+        from public.run_log g where g.created_at <= now()
+          and (l0 is null or g.created_at < ((l0 + 1)::timestamp at time zone 'America/Los_Angeles'))) s
+  left join public.profiles p on p.id = s.uid
+  group by grouping sets ((s.l::date, s.kind), (s.l::date))
+  on conflict (day, kind) do update set runs = greatest(d.runs, excluded.runs), finishes = greatest(d.finishes, excluded.finishes),
+    players = greatest(d.players, excluded.players), new_players = greatest(d.new_players, excluded.new_players);
+  insert into public.stat_hours as d (day, hour, kind, runs, finishes, partials, players)
+  select s.l::date, extract(hour from s.l)::smallint, coalesce(s.kind, 'all'), count(*), count(*) filter (where s.fin), 0, count(distinct s.uid)
+  from (select g.uid, public._stat_kind(g.course_id) as kind, coalesce(g.outcome, 'finished') = 'finished' as fin,
+               (g.created_at at time zone 'America/Los_Angeles') as l
+        from public.run_log g where g.created_at <= now()
+          and (l0 is null or g.created_at < ((l0 + 1)::timestamp at time zone 'America/Los_Angeles'))) s
+  group by grouping sets ((s.l::date, extract(hour from s.l)::smallint, s.kind), (s.l::date, extract(hour from s.l)::smallint))
+  on conflict (day, hour, kind) do update set runs = greatest(d.runs, excluded.runs), finishes = greatest(d.finishes, excluded.finishes),
+    players = greatest(d.players, excluded.players);
+  insert into public.stat_seen (day, uid)
+  select distinct (g.created_at at time zone 'America/Los_Angeles')::date, g.uid from public.run_log g
+  where g.created_at <= now() and (l0 is null or g.created_at < ((l0 + 1)::timestamp at time zone 'America/Los_Angeles'))
+  on conflict do nothing;
+end $$;
+
+-- The first roll-up reads everything there is (two weeks of tickets and the
+-- whole of run_log): it is done here, as this file is run, where there is no
+-- time limit as there is on a request from the admin page. After it the
+-- page's own calls only ever redo the last two days.
+do $$ begin perform public._stat_roll(); end $$;
+
+-- players and runs in a stretch of time: {players, runs}
+create or replace function public._stat_span(p_from timestamptz, p_to timestamptz, p_maps_only boolean default false) returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  select jsonb_build_object('players', count(distinct x.uid), 'runs', count(*))
+  from public._stat_starts(p_from, p_to) x where not p_maps_only or x.kind not in ('escape', 'eye')
+$$;
+
+/**
+ * The dashboard's tiles. Who is playing: players who STARTED a run (a map,
+ * the daily, the Pot map, a player's track, Escape, Eye of the Storm) in the
+ * last 5 and 15 minutes, hour, 3 hours and 24 hours (from the tickets, to
+ * the second), and in the last 7 and 30 days (calendar days, Pacific, today
+ * included: from stat_seen, so each player once). With each: the same
+ * stretch a day earlier (every mode), and a week earlier beside the same
+ * figure now for map runs alone (Escape and Eye tickets are gone by then).
+ */
+create or replace function public.admin_activity() returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare n timestamptz := now(); today date; t0 timestamptz; w jsonb := '{}'::jsonb; k record; first date;
+begin
+  perform public._require_admin();
+  perform public._stat_roll();
+  today := (n at time zone 'America/Los_Angeles')::date;
+  t0 := today::timestamp at time zone 'America/Los_Angeles';
+  for k in select * from (values ('m5', interval '5 minutes'), ('m15', interval '15 minutes'), ('h1', interval '1 hour'),
+                                 ('h3', interval '3 hours'), ('h24', interval '24 hours')) v(key, span) loop
+    w := w || jsonb_build_object(k.key, public._stat_span(n - k.span, n)
+      || jsonb_build_object('day_ago', public._stat_span(n - k.span - interval '1 day', n - interval '1 day'),
+           'maps', public._stat_span(n - k.span, n, true),
+           'week_ago', public._stat_span(n - k.span - interval '7 days', n - interval '7 days', true)));
+  end loop;
+  for k in select * from (values ('d7', 7), ('d30', 30)) v(key, days) loop
+    w := w || jsonb_build_object(k.key, jsonb_build_object(
+      'players', (select count(distinct uid) from public.stat_seen where day > today - k.days and day <= today),
+      'runs', (select coalesce(sum(runs), 0) from public.stat_days where kind = 'all' and day > today - k.days and day <= today),
+      'before', jsonb_build_object(
+        'players', (select count(distinct uid) from public.stat_seen where day > today - 2 * k.days and day <= today - k.days),
+        'runs', (select coalesce(sum(runs), 0) from public.stat_days where kind = 'all' and day > today - 2 * k.days and day <= today - k.days))));
+  end loop;
+  select min(day) into first from public.stat_days;
+  return w || jsonb_build_object(
+    'at', (extract(epoch from n) * 1000)::bigint, 'tz', 'America/Los_Angeles', 'today', to_char(today, 'YYYY-MM-DD'),
+    'first_day', to_char(first, 'YYYY-MM-DD'), 'history_days', coalesce(today - first + 1, 0),
+    'open_now', public._open_at(n), 'hours_on', public._hours_on(),
+    'today_span', public._stat_span(t0, n),
+    'yesterday_span', public._stat_span(t0 - interval '1 day', n - interval '1 day'),
+    'today_maps', public._stat_span(t0, n, true),
+    'week_ago_span', public._stat_span(t0 - interval '7 days', n - interval '7 days', true),
+    'accounts', (select count(*) from public.profiles),
+    'new_today', (select count(*) from public.profiles where created_at >= t0),
+    'new_yesterday', (select count(*) from public.profiles where created_at >= t0 - interval '1 day' and created_at < t0),
+    'new_7d', (select count(*) from public.profiles where created_at >= t0 - interval '6 days'),
+    'new_7d_before', (select count(*) from public.profiles where created_at >= t0 - interval '13 days' and created_at < t0 - interval '6 days'),
+    'returning_7d', (select count(*) from (select distinct uid from public.stat_seen where day > today - 7 and day <= today) a
+                     where exists (select 1 from public.stat_seen b where b.uid = a.uid and b.day <= today - 7)));
+end $$;
+
+-- the season's maps, one line each (starts and finishes: the last two weeks' tickets)
+create or replace function public._stats_maps() returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  with m as (
+    select sm.id, sm.name, sm.section::int as section, sm.pos::int as pos, sm.opens_at, not public._map_closed(sm.id) as open,
+           sm.section * 100 + sm.pos as ord
+      from public.season_maps sm where sm.season = public._season_now()
+    union all
+    select u.id, null, ((u.i - 1) / 4)::int, ((u.i - 1) % 4)::int, null, true, u.i::int
+      from unnest(public._season_maps()) with ordinality u(id, i)
+      where not exists (select 1 from public.season_maps z where z.season = public._season_now())),
+  r as (select course_id, count(*) as starts, count(*) filter (where status = 'done' and not partial) as fin,
+               count(*) filter (where partial) as part, count(distinct uid) as players,
+               percentile_cont(0.5) within group (order by time_ms) filter (where status = 'done' and counted and not partial) as med
+        from public.runs where course_id in (select id from m) group by 1),
+  b as (select course_id, count(*) as board, min(time_ms) as best from public.bests
+        where course_id in (select id from m) and not banned group by 1),
+  md as (select course_id, count(*) filter (where tier = 1) as t1, count(*) filter (where tier = 2) as t2,
+                count(*) filter (where tier = 3) as t3, count(*) filter (where tier = 4) as t4
+         from public.medals where course_id in (select id from m) group by 1)
+  select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'name', m.name, 'section', m.section, 'pos', m.pos,
+      'opens_at', (extract(epoch from m.opens_at) * 1000)::bigint, 'open', m.open,
+      'starts', coalesce(r.starts, 0), 'finishes', coalesce(r.fin, 0), 'partials', coalesce(r.part, 0),
+      'players', coalesce(r.players, 0), 'median_ms', round(r.med::numeric), 'best_ms', b.best, 'board', coalesce(b.board, 0),
+      'medals', jsonb_build_array(coalesce(md.t1, 0), coalesce(md.t2, 0), coalesce(md.t3, 0), coalesce(md.t4, 0))) order by m.ord), '[]'::jsonb)
+  from m left join r on r.course_id = m.id left join b on b.course_id = m.id left join md on md.course_id = m.id
+$$;
+
+-- sittings: one player's runs under five minutes apart (start to start); map runs only
+create or replace function public._stats_sittings(p_from timestamptz) returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  with r as (select uid, started_at, least(coalesce(ended_at, started_at), started_at + interval '5 minutes') as e,
+                    case when started_at - lag(started_at) over w < interval '5 minutes' then 0 else 1 end as brk
+             from public.runs where started_at >= p_from window w as (partition by uid order by started_at)),
+  g as (select uid, started_at, e, sum(brk) over (partition by uid order by started_at) as sid from r),
+  s as (select uid, sid, count(*) as n, extract(epoch from (max(e) - min(started_at))) / 60.0 as mins from g group by 1, 2)
+  select jsonb_build_object('sittings', count(*), 'players', count(distinct uid),
+    'runs_avg', round(avg(n), 1), 'runs_median', percentile_cont(0.5) within group (order by n),
+    'mins_avg', round(avg(mins)::numeric, 1), 'mins_median', round((percentile_cont(0.5) within group (order by mins))::numeric, 1),
+    'hist', jsonb_build_array(
+      jsonb_build_object('label', '1', 'n', count(*) filter (where n = 1)),
+      jsonb_build_object('label', '2-5', 'n', count(*) filter (where n between 2 and 5)),
+      jsonb_build_object('label', '6-10', 'n', count(*) filter (where n between 6 and 10)),
+      jsonb_build_object('label', '11-20', 'n', count(*) filter (where n between 11 and 20)),
+      jsonb_build_object('label', '21-50', 'n', count(*) filter (where n between 21 and 50)),
+      jsonb_build_object('label', '51+', 'n', count(*) filter (where n > 50))))
+  from s
+$$;
+
+-- of the accounts made on a day: how many played that day, the next day,
+-- a week later to the day, and at any time in the week after
+create or replace function public._stats_retention(p_today date) returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  with c as (select id, (created_at at time zone 'America/Los_Angeles')::date as d from public.profiles
+             where created_at >= ((p_today - 29)::timestamp at time zone 'America/Los_Angeles'))
+  select coalesce(jsonb_agg(to_jsonb(q) order by q.d), '[]'::jsonb) from (
+    select to_char(c.d, 'YYYY-MM-DD') as d, count(*) as signups,
+      count(*) filter (where exists (select 1 from public.stat_seen s where s.uid = c.id and s.day = c.d)) as d0,
+      count(*) filter (where exists (select 1 from public.stat_seen s where s.uid = c.id and s.day = c.d + 1)) as d1,
+      count(*) filter (where exists (select 1 from public.stat_seen s where s.uid = c.id and s.day = c.d + 7)) as d7,
+      count(*) filter (where exists (select 1 from public.stat_seen s where s.uid = c.id and s.day > c.d and s.day <= c.d + 7)) as wk,
+      c.d + 1 <= p_today as d1_known, c.d + 7 <= p_today as d7_known
+    from c group by c.d) q
+$$;
+
+-- credits made and spent (the ledger), boxes, auctions, passes, the season's pots, purchases
+create or replace function public._stats_economy(p_from date, p_today date) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare f timestamptz := p_from::timestamp at time zone 'America/Los_Angeles'; s integer := public._season_now();
+  ids text[] := public._season_maps(); byrow boolean; k integer; sec text[]; pots jsonb := '[]'::jsonb; ld record;
+begin
+  byrow := exists (select 1 from public.season_maps m where m.season = s);
+  for k in 0..4 loop
+    if k = 4 then
+      if byrow then select coalesce(array_agg(m.id), '{}'::text[]) into sec from public.season_maps m where m.season = s and m.opens_at <= now();
+      else sec := ids; end if;
+    elsif byrow then
+      if not exists (select 1 from public.season_maps m where m.season = s and m.section = k) then continue; end if;
+      select coalesce(array_agg(m.id order by m.pos), '{}'::text[]) into sec from public.season_maps m
+        where m.season = s and m.section = k and m.opens_at <= now();
+    else
+      sec := ids[k * 4 + 1 : k * 4 + 4];
+      if coalesce(cardinality(sec), 0) = 0 then continue; end if;
+    end if;
+    ld := null;
+    if coalesce(cardinality(sec), 0) > 0 then select * into ld from public._season_stand(sec) limit 1; end if;
+    pots := pots || jsonb_build_array(jsonb_build_object('pot', k, 'open', coalesce(cardinality(sec), 0) > 0,
+      'amount', public._season_pot_amount(s, k),
+      'added', coalesce((select added from public.season_pots where season = s and pot = k), 0),
+      'holder', ld.n, 'holder_maps', ld.c));
+  end loop;
+  return jsonb_build_object(
+    'credit_days', coalesce((select jsonb_agg(to_jsonb(q) order by q.d) from (
+        select to_char((created_at at time zone 'America/Los_Angeles')::date, 'YYYY-MM-DD') as d,
+          coalesce(sum(delta) filter (where delta > 0), 0) as made, coalesce(-sum(delta) filter (where delta < 0), 0) as spent
+        from public.credit_events where created_at >= f group by 1) q), '[]'::jsonb),
+    'credit_kinds', coalesce((select jsonb_agg(to_jsonb(q) order by q.made + q.spent desc) from (
+        select kind, count(*) as n, coalesce(sum(delta) filter (where delta > 0), 0) as made,
+          coalesce(-sum(delta) filter (where delta < 0), 0) as spent
+        from public.credit_events where created_at >= f group by 1) q), '[]'::jsonb),
+    'in_pockets', (select coalesce(sum(delta), 0) from public.credit_events),
+    'box_days', coalesce((select jsonb_agg(to_jsonb(q) order by q.d) from (
+        select to_char((at at time zone 'America/Los_Angeles')::date, 'YYYY-MM-DD') as d, count(*) as opens,
+          coalesce(sum(boxes), 0) as boxes, count(*) filter (where free) as free
+        from public.box_log where at >= f group by 1) q), '[]'::jsonb),
+    'auctions', (select jsonb_build_object('open', count(*) filter (where status = 'open'),
+        'sold', count(*) filter (where status = 'sold' and settled_at >= f),
+        'unsold', count(*) filter (where status = 'unsold' and settled_at >= f),
+        'cancelled', count(*) filter (where status = 'cancelled' and settled_at >= f),
+        'listed', count(*) filter (where created_at >= f),
+        'volume', coalesce(sum(bid) filter (where status = 'sold' and settled_at >= f), 0),
+        'fees', coalesce(sum(fee) filter (where status = 'sold' and settled_at >= f), 0)) from public.auctions),
+    'pass', (select jsonb_build_object('season', public._pass_season(), 'players', count(*), 'plus', count(*) filter (where plus),
+        'free_tiers', coalesce(sum(free_upto), 0), 'plus_tiers', coalesce(sum(plus_upto), 0))
+        from public.pass_claims where season = public._pass_season()),
+    'pots_on', (public._season_pot_rule() ->> 'on')::boolean,
+    'pots', pots,
+    'pot_wins', coalesce((select jsonb_agg(jsonb_build_object('season', season, 'pot', pot, 'label', label, 'name', name, 'amount', amount)
+        order by season desc, pot) from public.season_pot_wins), '[]'::jsonb),
+    'purchases', (select jsonb_build_object('n', count(*) filter (where not refunded), 'cents', coalesce(sum(amount_cents) filter (where not refunded), 0),
+        'refunded', count(*) filter (where refunded), 'all_n', (select count(*) from public.purchases where not refunded),
+        'all_cents', (select coalesce(sum(amount_cents), 0) from public.purchases where not refunded))
+        from public.purchases where at >= f),
+    'purchase_days', coalesce((select jsonb_agg(to_jsonb(q) order by q.d) from (
+        select to_char((at at time zone 'America/Los_Angeles')::date, 'YYYY-MM-DD') as d, count(*) as n, sum(amount_cents) as cents
+        from public.purchases where at >= f and not refunded group by 1) q), '[]'::jsonb));
+end $$;
+
+/**
+ * The dashboard's charts and tables. p_range: '7', '14', '30' (days, today
+ * included) or 'season' (since the season's first section opened; without
+ * such a date, 60 days). Days and hours are Pacific time: the roll-up is
+ * kept in that zone, so p_tz takes no other.
+ *   days     a line a day: runs by kind, finished, counted part-runs, players
+ *            (once each), accounts made, and where the day's figures are from
+ *   weeks    the same by the week (Monday first), players once each a week
+ *   hours24  the last 24 hours by the hour, from the tickets
+ *   hod      the hour of the day, averaged over the days played in the last 7 and 14
+ *   maps, sittings, retention, economy, modes, medals, security
+ */
+create or replace function public.admin_stats(p_range text default '14', p_tz text default 'America/Los_Angeles') returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare today date; f date; nd integer; s0 timestamptz; h0 timestamptz := date_trunc('hour', now());
+begin
+  perform public._require_admin();
+  if p_tz is distinct from 'America/Los_Angeles' then raise exception 'the figures are kept in Pacific time (America/Los_Angeles)'; end if;
+  perform public._stat_roll();
+  today := (now() at time zone 'America/Los_Angeles')::date;
+  if p_range = 'season' then
+    select min(opens_at) into s0 from public.season_maps where season = public._season_now();
+    f := greatest(coalesce((s0 at time zone 'America/Los_Angeles')::date, today - 59), today - 199);
+    if f > today then f := today; end if;
+  else
+    nd := case p_range when '7' then 7 when '30' then 30 else 14 end;
+    f := today - nd + 1;
+  end if;
+  return jsonb_build_object(
+    'at', (extract(epoch from now()) * 1000)::bigint, 'tz', 'America/Los_Angeles', 'range', p_range,
+    'from', to_char(f, 'YYYY-MM-DD'), 'to', to_char(today, 'YYYY-MM-DD'), 'season', public._season_now(),
+    'first_day', (select to_char(min(day), 'YYYY-MM-DD') from public.stat_days),
+    'players', (select count(distinct uid) from public.stat_seen where day >= f and day <= today),
+    'days', (select coalesce(jsonb_agg(jsonb_build_object('d', to_char(g.d, 'YYYY-MM-DD'), 'dow', extract(isodow from g.d)::int,
+          'season', coalesce(k.season, 0), 'daily', coalesce(k.daily, 0), 'pot', coalesce(k.pot, 0), 'track', coalesce(k.track, 0),
+          'escape', coalesce(k.escape, 0), 'eye', coalesce(k.eye, 0),
+          'runs', coalesce(a.runs, 0), 'fin', coalesce(a.finishes, 0), 'part', coalesce(a.partials, 0),
+          'players', coalesce(a.players, 0), 'new', coalesce(a.new_players, 0), 'signups', coalesce(su.n, 0), 'src', a.src) order by g.d), '[]'::jsonb)
+      from (select f + i as d from generate_series(0, today - f) i) g
+      left join (select day, sum(runs) filter (where kind = 'season') as season, sum(runs) filter (where kind = 'daily') as daily,
+                   sum(runs) filter (where kind = 'pot') as pot, sum(runs) filter (where kind = 'track') as track,
+                   sum(runs) filter (where kind = 'escape') as escape, sum(runs) filter (where kind = 'eye') as eye
+                 from public.stat_days where kind <> 'all' and day >= f group by day) k on k.day = g.d
+      left join public.stat_days a on a.day = g.d and a.kind = 'all'
+      left join (select (created_at at time zone 'America/Los_Angeles')::date as d, count(*) as n from public.profiles
+                 where created_at >= (f::timestamp at time zone 'America/Los_Angeles') group by 1) su on su.d = g.d),
+    'weeks', (select coalesce(jsonb_agg(to_jsonb(q) order by q.w), '[]'::jsonb) from (
+        select to_char(wk, 'YYYY-MM-DD') as w,
+          coalesce(sum(runs) filter (where kind = 'season'), 0) as season, coalesce(sum(runs) filter (where kind = 'daily'), 0) as daily,
+          coalesce(sum(runs) filter (where kind = 'pot'), 0) as pot, coalesce(sum(runs) filter (where kind = 'track'), 0) as track,
+          coalesce(sum(runs) filter (where kind = 'escape'), 0) as escape, coalesce(sum(runs) filter (where kind = 'eye'), 0) as eye,
+          coalesce(sum(runs) filter (where kind = 'all'), 0) as runs, coalesce(sum(finishes) filter (where kind = 'all'), 0) as fin,
+          coalesce(sum(partials) filter (where kind = 'all'), 0) as part,
+          (select count(distinct uid) from public.stat_seen z where z.day >= greatest(wk, f) and z.day < wk + 7) as players
+        from (select date_trunc('week', day::timestamp)::date as wk, * from public.stat_days where day >= f and day <= today) x
+        group by wk) q),
+    'hours24', (select coalesce(jsonb_agg(jsonb_build_object('t', (extract(epoch from b.h) * 1000)::bigint,
+          'hour', extract(hour from (b.h at time zone 'America/Los_Angeles'))::int,
+          'd', to_char(b.h at time zone 'America/Los_Angeles', 'YYYY-MM-DD'),
+          'open', public._open_at(b.h) or public._open_at(b.h + interval '30 minutes'),
+          'season', coalesce(x.season, 0), 'daily', coalesce(x.daily, 0), 'pot', coalesce(x.pot, 0), 'track', coalesce(x.track, 0),
+          'escape', coalesce(x.escape, 0), 'eye', coalesce(x.eye, 0), 'runs', coalesce(x.runs, 0), 'fin', coalesce(x.fin, 0),
+          'part', coalesce(x.part, 0), 'players', coalesce(x.players, 0)) order by b.h), '[]'::jsonb)
+      from (select h0 - make_interval(hours => i) as h from generate_series(0, 23) i) b
+      left join (select date_trunc('hour', at) as h, count(*) filter (where kind = 'season') as season,
+                   count(*) filter (where kind = 'daily') as daily, count(*) filter (where kind = 'pot') as pot,
+                   count(*) filter (where kind = 'track') as track, count(*) filter (where kind = 'escape') as escape,
+                   count(*) filter (where kind = 'eye') as eye, count(*) as runs, count(*) filter (where fin) as fin,
+                   count(*) filter (where part) as part, count(distinct uid) as players
+                 from public._stat_starts(h0 - interval '23 hours') group by 1) x on x.h = b.h),
+    'hod', (select jsonb_agg(to_jsonb(q) order by q.hour) from (
+        select hh.h as hour,
+          coalesce(round(sum(sh.runs) filter (where sh.day > today - 7) / nullif(dd.n7, 0)::numeric, 1), 0) as runs7,
+          coalesce(round(sum(sh.players) filter (where sh.day > today - 7) / nullif(dd.n7, 0)::numeric, 1), 0) as players7,
+          coalesce(round(sum(sh.runs) / nullif(dd.n14, 0)::numeric, 1), 0) as runs14,
+          coalesce(round(sum(sh.players) / nullif(dd.n14, 0)::numeric, 1), 0) as players14,
+          dd.n7 as days7, dd.n14 as days14
+        from (select generate_series(0, 23) as h) hh
+        cross join (select count(distinct day) filter (where day > today - 7) as n7, count(distinct day) as n14
+                    from public.stat_hours where kind = 'all' and day > today - 14 and day <= today) dd
+        left join public.stat_hours sh on sh.hour = hh.h and sh.kind = 'all' and sh.day > today - 14 and sh.day <= today
+        group by hh.h, dd.n7, dd.n14) q),
+    'maps', public._stats_maps(),
+    'sittings', public._stats_sittings(greatest(f, today - 13)::timestamp at time zone 'America/Los_Angeles'),
+    'retention', public._stats_retention(today),
+    'economy', public._stats_economy(f, today),
+    'modes', jsonb_build_object(
+      'escape_best', coalesce((select jsonb_agg(jsonb_build_object('name', display_name, 'meters', best_m) order by best_m desc)
+                               from (select * from public.escape_best order by best_m desc limit 5) e), '[]'::jsonb),
+      'escape_players', (select count(*) from public.escape_best),
+      'eye_on', coalesce((select (value ->> 'on')::boolean from public.settings where key = 'eye'), false),
+      'eye_best', coalesce((select jsonb_agg(jsonb_build_object('name', display_name, 'eyes', eyes, 'ms', ms, 'day', day) order by eyes desc, ms)
+                            from (select * from public.eye_days order by eyes desc, ms limit 5) e), '[]'::jsonb),
+      'eye_players', (select count(distinct uid) from public.eye_days),
+      'eye_perf', public.admin_eye_perf()),
+    'medals', jsonb_build_object(
+      'tiers', (select jsonb_build_array(count(*) filter (where tier = 1), count(*) filter (where tier = 2),
+                  count(*) filter (where tier = 3), count(*) filter (where tier = 4)) from public.medals),
+      'days', coalesce((select jsonb_agg(to_jsonb(q) order by q.d) from (
+          select to_char((at at time zone 'America/Los_Angeles')::date, 'YYYY-MM-DD') as d, count(*) filter (where tier = 1) as t1,
+            count(*) filter (where tier = 2) as t2, count(*) filter (where tier = 3) as t3, count(*) filter (where tier = 4) as t4
+          from public.medals where at >= (f::timestamp at time zone 'America/Los_Angeles') group by 1) q), '[]'::jsonb)),
+    'security', jsonb_build_object(
+      'events', coalesce((select jsonb_agg(to_jsonb(q) order by q.d, q.kind) from (
+          select to_char((at at time zone 'America/Los_Angeles')::date, 'YYYY-MM-DD') as d, kind, count(*) as n
+          from public.security_events where at >= (f::timestamp at time zone 'America/Los_Angeles') group by 1, 2) q), '[]'::jsonb),
+      'account_bans', (select count(*) from public.account_bans where until is null or until > now()),
+      'blocks', (select count(*) from public.bans where until is null or until > now()),
+      'signups_paused', coalesce((select value ->> 'on' from public.settings where key = 'signups'), 'true') = 'false',
+      'open_signups', public._open_signups()));
+end $$;
+
 -- ---------------------------------------------------- row level security
 
 alter table public.admins enable row level security;
@@ -4843,14 +7133,14 @@ begin
   -- admins may read and change everything directly
   foreach t in array array['admins', 'settings', 'profiles', 'bests', 'ghosts', 'credit_events', 'car_customization',
                           'run_log', 'season_awards', 'admin_notes', 'races', 'race_entries', 'legacy_ids', 'referrals',
-                          'access_codes', 'access_grants', 'access_tries', 'user_tracks', 'track_limits', 'run_hides', 'account_bans', 'admin_log', 'security_events', 'items', 'inventory', 'garage', 'box_log', 'unbox_news', 'purchases', 'pass_claims', 'rival_events', 'pot_entries', 'pot_results', 'escape_runs', 'escape_best', 'auctions', 'session_info', 'race_rooms',
+                          'access_codes', 'access_grants', 'access_tries', 'user_tracks', 'track_limits', 'run_hides', 'account_bans', 'admin_log', 'security_events', 'items', 'inventory', 'garage', 'box_log', 'unbox_news', 'purchases', 'pass_claims', 'rival_events', 'pot_entries', 'pot_results', 'escape_runs', 'escape_best', 'auctions', 'session_info', 'race_rooms', 'season_maps', 'medals', 'earned', 'season_pots', 'season_pot_days', 'season_pot_wins',
                           'daily_entries', 'daily_results', 'course_rules', 'devices', 'device_accounts', 'signup_log',
                           'bans', 'runs', 'best_flags'] loop
     execute format('drop policy if exists admin_all on public.%I', t);
     execute format('create policy admin_all on public.%I for all to anon, authenticated using (public.is_admin()) with check (public.is_admin())', t);
   end loop;
   -- signed-in players may read the shared game data
-  foreach t in array array['profiles', 'bests', 'car_customization', 'season_awards', 'races', 'race_entries', 'daily_results', 'run_hides'] loop
+  foreach t in array array['profiles', 'bests', 'car_customization', 'season_awards', 'races', 'race_entries', 'daily_results', 'run_hides', 'season_pot_wins'] loop
     execute format('drop policy if exists player_read on public.%I', t);
     execute format('create policy player_read on public.%I for select to authenticated using (true)', t);
   end loop;
@@ -4942,7 +7232,10 @@ grant execute on function public.name_check(text), public.device_status(text, te
   public.admin_set_shop_links(text, text), public.shop_links(), public.admin_set_shop_limit(integer),
   public.admin_set_open_signups(boolean), public.admin_open_signups(), public.admin_invite_stats(), public.online_now(),
   public._open_signups(), public.admin_shop_stats(), public.admin_set_money_link(text, text),
-  public.admin_set_hours(boolean), public.admin_hours() to anon;
+  public.admin_set_hours(boolean), public.admin_hours(), public.admin_eye_perf(),
+  public.admin_activity(), public.admin_stats(text, text) to anon;
+-- (the admin page's preview of a season: it checks the admin token itself)
+grant execute on function public.season_maps(integer) to anon;
 -- paying out and taking back purchases: only the Stripe webhook (the service role)
 revoke execute on function public.grant_purchase(text, text, integer, text, text) from public, anon, authenticated;
 revoke execute on function public.refund_purchase(text) from public, anon, authenticated;
@@ -4951,6 +7244,8 @@ grant execute on function public.grant_purchase(text, text, integer, text, text)
 -- and the internal device helpers are not for calling directly
 revoke execute on function public.admin_set_login(text, text) from public, anon, authenticated;
 revoke execute on function public.close_season(text, text[], text[]) from public, anon, authenticated;
+revoke execute on function public.set_season_opening(integer, date) from public, anon, authenticated;
+revoke execute on function public.set_medal_times(text, numeric, numeric, numeric, numeric) from public, anon, authenticated;
 revoke execute on function public._day_runs(uuid) from public, anon, authenticated;
 revoke execute on function public._track_reset(text, boolean) from public, anon, authenticated;
 revoke execute on function public._log(text, text, text) from public, anon, authenticated;
@@ -5082,6 +7377,24 @@ begin
       array['Afterburner', 'Ledgerunner', 'Off Kilter', 'Guacamole', 'Velodrome', 'Hourglass', 'Straight Shot', 'Snapback',
       'Pinball', 'Ridgeback', 'Big Dipper', 'Long Table', 'Coil', 'Kicker', 'Cornfield', 'Black Diamond']);
   end if;
+end $$;
+
+-- ------------------------------------------------------------- season 4, closed when season 5 begins
+-- Unlike the blocks above this one does NOT close the season the first time
+-- the file is run: the file is run days before Season 5 (to load its maps
+-- and try them in the admin preview) while Season 4 is still being played.
+-- Season 4 is closed (its final podium, every map's top three, the section
+-- podiums and the season pots kept and paid, a new Race Pass begun) once
+-- Season 5 has begun: its first section's opening time has come
+-- (set_season_opening), or settings 'season' says 5. That happens by itself
+-- with the first sign-in or run after 8:30 on the day (_season_roll); this
+-- block does the same if the file is run after that moment, and nothing
+-- before it or once the row exists.
+do $$
+declare done text[];
+begin
+  done := public._season_roll();
+  if array_length(done, 1) > 0 then raise notice 'Closed: %', array_to_string(done, ', '); end if;
 end $$;
 
 -- ------------------------------------------------------------- live updates

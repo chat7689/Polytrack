@@ -180,6 +180,62 @@ button.primary{background:var(--ink);color:#121417}
 .lock .state{font-weight:600}
 .lock .state.paused{color:var(--ember)}
 .secTitle{display:flex;align-items:center;gap:10px}
+/* ------------------------------------------------- dashboard (Season 5)
+   Grouped navigation, a page title, live tiles and the charts. */
+.navGroup{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--dimmer);padding:14px 12px 4px}
+.nav a{padding:6px 12px}
+#pageHead{grid-column:2;margin-bottom:18px;min-width:0}
+#pageHead h2{margin:0;font-size:19px;letter-spacing:-.02em}
+#pageHead p{color:var(--dim);font-size:13px;margin-top:2px;max-width:70ch}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:6px;overflow:hidden}
+.seg button{border:0;border-radius:0;padding:5px 11px;font-size:12.5px;color:var(--dim)}
+.seg button + button{border-left:1px solid var(--rule)}
+.seg button.on{background:rgba(255,255,255,.09);color:var(--ink)}
+button.small.on{background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.25)}
+.dashBar{margin-bottom:10px}
+.tiles{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-top:1px solid var(--rule2);border-bottom:1px solid var(--rule2);margin-bottom:8px}
+.tile{padding:12px 12px 10px;border-left:1px solid var(--rule2);min-width:0}
+.tile:first-child{border-left:0;padding-left:0}
+.tile .l{font-size:12px;color:var(--dim);line-height:1.3;min-height:2.6em}
+.tile .n{font-size:30px;font-weight:600;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:1.15}
+.tile.live .n{color:var(--ember)}
+.tile .t{font-size:11.5px;color:var(--dimmer);margin-top:3px;min-height:1.5em;line-height:1.35}
+.tile .t.up{color:var(--aqua)} .tile .t.down{color:var(--signal)}
+.tile .x{font-size:11.5px;color:var(--dimmer);line-height:1.35}
+.tile .spark{display:block;margin-top:2px}
+.cgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 36px}
+.cbox{border-top:1px solid var(--rule2);padding:14px 0 16px;min-width:0}
+.cbox.wide{grid-column:1 / -1}
+.chead{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.chead h4{font-size:13.5px;font-weight:600;letter-spacing:-.01em}
+.chead .sub{font-size:12px;color:var(--dimmer);margin-top:2px;line-height:1.45;max-width:68ch}
+.legend{display:flex;gap:2px 14px;flex-wrap:wrap;margin:8px 0 0}
+.legend button{border:0;padding:2px 0;font-size:12px;color:var(--dim);display:inline-flex;align-items:center;gap:6px;background:none}
+.legend button:hover{background:none;color:var(--ink)}
+.legend button i,.tip2 i{width:10px;height:10px;border-radius:2px;display:inline-block;flex:none}
+.legend button.off{opacity:.45;text-decoration:line-through}
+.cbox svg{display:block;width:100%;overflow:visible;margin-top:8px}
+.cbox svg text{font-family:var(--mono);font-size:11px;fill:#737a84}
+.cbox svg text.val{fill:#c9ced6}
+.cbox .hit{fill:transparent;outline:none}
+.cbox .hit:hover,.cbox .hit:focus{fill:rgba(255,255,255,.07)}
+.ctable{max-height:300px;overflow:auto;margin-top:10px}
+.tip2{position:fixed;z-index:70;pointer-events:none;background:#1d2126;border:1px solid var(--rule);border-radius:6px;padding:8px 10px;
+  font-size:12px;color:var(--ink);min-width:150px;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+.tip2 b{display:block;font-weight:600;margin-bottom:4px}
+.tip2 div{display:flex;justify-content:space-between;gap:18px;font-family:var(--mono);font-size:11.5px;color:var(--dim);line-height:1.6}
+.tip2 div span:first-child{display:inline-flex;align-items:center;gap:6px}
+.tip2 div span:last-child{color:var(--ink)}
+.facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px 28px;margin:10px 0 6px}
+.facts div b{display:block;font-size:21px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.facts div span{font-size:12px;color:var(--dim);line-height:1.4;display:block}
+.mbar{display:inline-block;height:6px;min-width:1px;background:var(--ember);border-radius:2px;vertical-align:middle}
+.mbar.cool{background:#8fd0f5}
+h3.sub3{font-size:13.5px;font-weight:600;margin:18px 0 6px}
+.swOn{color:var(--ink)!important}
+@media(max-width:1180px){.cgrid{grid-template-columns:minmax(0,1fr)}.tiles{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .tile:nth-child(5){border-left:0;padding-left:0}.tile:nth-child(n+5){border-top:1px solid var(--rule2)}}
+@media(max-width:820px){.navGroup{display:none}#pageHead{grid-column:1}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
 </head>
 <body>
@@ -206,22 +262,161 @@ button.primary{background:var(--ink);color:#121417}
   </div>
 
   <div id="panel" class="hide">
-    <nav class="nav" id="nav">
-      <a href="#overview" data-page="overview">Overview</a>
+    <nav class="nav" id="nav" aria-label="Sections">
+      <a href="#dash" data-page="dash">Dashboard</a>
+      <span class="navGroup">Players</span>
       <a href="#players" data-page="players">Players</a>
       <a href="#runs" data-page="runs">Run history</a>
+      <a href="#overview" data-page="overview">Attempts in detail</a>
+      <span class="navGroup">Maps and season</span>
+      <a href="#maps" data-page="maps">Season maps</a>
       <a href="#times" data-page="times">Times</a>
       <a href="#seasons" data-page="seasons">Standings</a>
-      <a href="#security" data-page="security">Security</a>
-      <a href="#access" data-page="access">Access codes</a>
       <a href="#tracks" data-page="tracks">Player tracks</a>
+      <span class="navGroup">Modes</span>
+      <a href="#modes" data-page="modes">Escape and Eye</a>
+      <span class="navGroup">Economy</span>
+      <a href="#economy" data-page="economy">Credits and shop</a>
+      <span class="navGroup">Security</span>
+      <a href="#security" data-page="security">Security and bans</a>
+      <span class="navGroup">Settings</span>
+      <a href="#access" data-page="access">Hours and codes</a>
       <a href="#settings" data-page="settings">Settings</a>
     </nav>
+    <div id="pageHead">
+      <div class="spread" style="align-items:flex-start">
+        <div><h2 id="pageTitle"></h2><p id="pageSub"></p></div>
+        <div class="row" id="rangeRow" style="align-items:center"><span class="who">Charts show</span><div class="seg" id="rangeSeg"></div></div>
+      </div>
+    </div>
+
+    <!-- DASHBOARD -->
+    <section class="page" id="page-dash">
+      <div class="spread dashBar">
+        <div class="row" style="align-items:center"><span class="pill" id="dashOpen">…</span><span class="who" id="dashWhen"></span>
+          <span class="who" id="dashLive"></span></div>
+        <button id="btnDashReload">Reload</button>
+      </div>
+      <div class="msg err hide" id="dashErr" role="status"></div>
+      <div class="tiles" id="dashTiles"></div>
+      <small class="hint" style="margin-bottom:14px">A player is counted when they start a run: a season map, the daily, the Pot map, a
+        player's track, Escape or Eye of the Storm. The server does not know who merely has the game open (that lives between the
+        browsers), so the last 5 and 15 minutes are the nearest thing to "playing right now". 7 days means the last 7 calendar days,
+        today included; a player is counted once however often they played.</small>
+      <div class="cgrid">
+        <div id="chHours" class="cbox wide"></div>
+        <div id="chDays" class="cbox"></div>
+        <div id="chPlayers" class="cbox"></div>
+        <div id="chHod" class="cbox"></div>
+        <div id="chEnds" class="cbox"></div>
+        <div id="chNew" class="cbox"></div>
+        <div class="cbox">
+          <div class="chead"><div><h4>Sittings and returning players</h4>
+            <div class="sub">How long they stay when they play, and whether they are the same players as before.</div></div></div>
+          <div class="facts" id="dashFacts"></div>
+        </div>
+      </div>
+      <h2>Do new players come back?</h2>
+      <div class="card">
+        <div id="dashRetention"></div>
+        <small class="hint">Of the accounts made on a day: how many started a run that same day, the next day, exactly a week later, and at
+          any time in the seven days after. The game is closed at weekends, so "the next day" is low for accounts made on a Friday.</small>
+      </div>
+      <p class="note" id="dashHistory"></p>
+    </section>
+
+    <!-- SEASON MAPS -->
+    <section class="page hide" id="page-maps">
+      <div id="mapSections"></div>
+      <div class="cgrid"><div id="chMaps" class="cbox wide"></div></div>
+      <h2>Every map of the season</h2>
+      <div class="card" id="mapTable"></div>
+      <small class="hint">Starts, finishes, players and the median come from the run tickets of the last two weeks; the best time, the
+        board and the medals are all-time. Ace is the hidden medal above gold.</small>
+    </section>
+
+    <!-- MODES -->
+    <section class="page hide" id="page-modes">
+      <h2>Escape</h2>
+      <p class="note">Outrun the storm on the day's road. Runs count from the moment one starts.</p>
+      <div class="cgrid"><div id="chEscape" class="cbox"></div><div class="cbox" id="escapeBest"></div></div>
+      <h2>Eye of the Storm</h2>
+      <p class="note">The open-world mode (a beta): reach the eye by any street before the storm closes.</p>
+      <div class="cgrid"><div id="chEye" class="cbox"></div><div class="cbox" id="eyeBest"></div></div>
+      <h3 class="sub3">Frame rates players' computers reported</h3>
+      <div class="card" id="eyePerf"></div>
+      <h2>Storm Royale and friends' races</h2>
+      <p class="note">These run between the players' browsers, in live rooms. The server keeps no record of them, so there is
+        nothing to count here.</p>
+    </section>
+
+    <!-- ECONOMY -->
+    <section class="page hide" id="page-economy">
+      <div class="facts" id="ecoFacts"></div>
+      <div class="cgrid">
+        <div id="chCredits" class="cbox"></div>
+        <div id="chBoxes" class="cbox"></div>
+        <div id="chBuys" class="cbox"></div>
+        <div class="cbox">
+          <div class="chead"><div><h4>Where credits come from and go</h4>
+            <div class="sub">The credit ledger by kind, in the range chosen above. Blue: made. Ember: spent.</div></div></div>
+          <div id="ecoKinds" class="ctable"></div>
+        </div>
+      </div>
+      <h2>The season's pots</h2>
+      <div class="card" id="ecoPots"></div>
+      <h2>Credit shop (Stripe)</h2>
+      <div class="card">
+        <p class="note">Two packs on Stripe's checkout page: <b>$1 for 30 000 credits and 3 free boxes</b> and <b>$5 for
+          180 000 credits and 18 free boxes</b> (one pack free). Make a Stripe Payment Link for each (they start https://buy.stripe.com/), both with this
+          game's address followed by <span class="mono">?purchase=done</span> as the page after payment. The server
+          pays by the amount paid, so each link must charge exactly $1.00 or $5.00. supabase/SETUP.md has every step.
+          Leave a box empty to leave that pack out; both empty closes the shop.</p>
+        <div class="row">
+          <div><label for="shopLink">$1 pack (30 000 credits, 3 boxes)</label><input type="text" id="shopLink" style="width:360px" placeholder="https://buy.stripe.com/…"></div>
+          <div><label for="shopLink5">$5 pack (180 000 credits, 18 boxes)</label><input type="text" id="shopLink5" style="width:360px" placeholder="https://buy.stripe.com/…"></div>
+          <button class="primary" id="btnShop">Save</button></div>
+        <div class="row" style="margin-top:10px;align-items:flex-end">
+          <div><label for="shopLimit">Daily limit per player ($, 0 = no limit)</label><input type="number" id="shopLimit" min="0" max="1000" step="1" style="width:120px"></div>
+          <button id="btnShopLimit">Save limit</button>
+          <small class="hint" style="flex:1">Once a player has spent this much today (Pacific time), the game won't let them
+            buy more until tomorrow. It caps what one stolen card, or one kid on a parent's card, can cost you in refunds
+            and $15 dispute fees.</small>
+        </div>
+        <div class="msg" id="shopMsg"></div>
+        <p class="note" id="shopStats" style="margin-top:8px"></p>
+        <h3 style="margin:16px 0 6px;font-size:14px">Exclusives (real money only)</h3>
+        <p class="note">Each needs its own Stripe product and Payment Link at exactly this price (the game adds which item it is to the
+          link). Same success page as above. Leave a box empty to hide that item from the game.</p>
+        <div id="moneyLinks"></div>
+        <div class="tableWrap" style="margin-top:12px">
+          <table>
+            <thead><tr><th>When</th><th>Player</th><th class="r">Paid</th><th class="r">Credits</th><th></th></tr></thead>
+            <tbody id="shopBuys"></tbody>
+          </table>
+        </div>
+        <small class="hint">A purchase with no player means the checkout wasn't opened from the game (no player id came
+          with it): find who paid in Stripe and give them the credits with <b>Credits</b> on the Players page. Refund in
+          Stripe and the credits come back off by themselves.</small>
+      </div>
+      <h2>Invites and streaks</h2>
+      <div class="card">
+        <p class="note" id="invSum">…</p>
+        <p class="note">An invite pays a free box to both players when the friend finishes 10 runs, unless both accounts
+          were used on the same computer. A play streak pays 25 credits a day of streak (up to 175) and a free box every 7th day.</p>
+        <div class="row" style="align-items:flex-start;gap:24px">
+          <div class="tableWrap" style="flex:1"><table><thead><tr><th>Brought the most friends</th><th class="r">Joined</th><th class="r">Boxes</th></tr></thead>
+            <tbody id="invTop"></tbody></table></div>
+          <div class="tableWrap" style="flex:1"><table><thead><tr><th>Longest streaks now</th><th class="r">Days</th><th class="r">Best</th></tr></thead>
+            <tbody id="invStreaks"></tbody></table></div>
+        </div>
+      </div>
+    </section>
 
     <!-- OVERVIEW -->
     <section class="page" id="page-overview">
       <div class="spread" style="margin-bottom:12px">
-        <p class="note" style="margin:0">Season 4 at a glance. Run numbers come from the latest
+        <p class="note" style="margin:0"><span class="curSeason">Season 4</span> at a glance. Run numbers come from the latest
           <span id="ovRunWindow">0</span> logged attempts.</p>
         <button id="btnOvReload">Reload</button>
       </div>
@@ -294,7 +489,7 @@ button.primary{background:var(--ink);color:#121417}
       <div class="card">
         <div class="row" style="margin-bottom:12px">
           <div><label for="tSeason">Season</label>
-            <select id="tSeason"><option value="2">Season 4</option><option value="prev">Season 3</option><option value="prev1">Season 2</option><option value="prev2">Season 1</option><option value="1">Old maps (archive)</option></select></div>
+            <select id="tSeason"><option value="2">Season 4</option></select></div>
           <div><label for="tCourse">Map</label><select id="tCourse"></select></div>
           <button id="btnTimesReload">Reload</button>
         </div>
@@ -313,7 +508,7 @@ button.primary{background:var(--ink);color:#121417}
     <section class="page hide" id="page-seasons">
       <div class="chartGrid">
         <div class="card" style="margin:0">
-          <h2>Season 4 live standings</h2>
+          <h2><span class="curSeason">Season 4</span> live standings</h2>
           <p class="note">Automatic, like every trophy now: the top 3 overall, in each section and on each map hold a
             trophy in their trophy room, and lose it the moment someone beats them.</p>
           <div class="tableWrap"><table><thead><tr><th>#</th><th>Driver</th><th class="r">Maps</th><th class="r">Total</th></tr></thead>
@@ -332,6 +527,7 @@ button.primary{background:var(--ink);color:#121417}
       </div>
       <div class="statGrid" id="secTiles"></div>
       <div class="msg" id="secMsg"></div>
+      <div class="cgrid"><div id="chSec" class="cbox wide"></div></div>
       <h2>How banning works</h2>
       <div class="card">
         <div class="how">
@@ -505,6 +701,13 @@ button.primary{background:var(--ink);color:#121417}
     </section>
 
     <section class="page hide" id="page-settings">
+      <h2>The game's switches</h2>
+      <div class="card">
+        <p class="note">Settings the game reads from the database, as they are now. They are changed in the Supabase SQL Editor
+          (the settings table): this page shows them and changes none. Opening hours are on Hours and codes; pausing sign-ups is
+          on Security and bans; open sign-ups and the invite code are below.</p>
+        <div id="switchList"></div>
+      </div>
       <h2>Messages</h2>
       <div class="card">
         <p class="note">Shown in a box on the game's main menu and on its sign-in screen. Leave one empty to
@@ -515,40 +718,6 @@ button.primary{background:var(--ink);color:#121417}
         <textarea id="noticeLogin" rows="3" maxlength="600"></textarea>
         <div class="row" style="margin-top:12px"><button class="primary" id="btnNotice">Save messages</button></div>
         <div class="msg" id="noticeMsg"></div>
-      </div>
-      <h2>Credit shop (Stripe)</h2>
-      <div class="card">
-        <p class="note">Two packs on Stripe's checkout page: <b>$1 for 30 000 credits and 3 free boxes</b> and <b>$5 for
-          180 000 credits and 18 free boxes</b> (one pack free). Make a Stripe Payment Link for each (they start https://buy.stripe.com/), both with this
-          game's address followed by <span class="mono">?purchase=done</span> as the page after payment. The server
-          pays by the amount paid, so each link must charge exactly $1.00 or $5.00. supabase/SETUP.md has every step.
-          Leave a box empty to leave that pack out; both empty closes the shop.</p>
-        <div class="row">
-          <div><label for="shopLink">$1 pack (30 000 credits, 3 boxes)</label><input type="text" id="shopLink" style="width:360px" placeholder="https://buy.stripe.com/…"></div>
-          <div><label for="shopLink5">$5 pack (180 000 credits, 18 boxes)</label><input type="text" id="shopLink5" style="width:360px" placeholder="https://buy.stripe.com/…"></div>
-          <button class="primary" id="btnShop">Save</button></div>
-        <div class="row" style="margin-top:10px;align-items:flex-end">
-          <div><label for="shopLimit">Daily limit per player ($, 0 = no limit)</label><input type="number" id="shopLimit" min="0" max="1000" step="1" style="width:120px"></div>
-          <button id="btnShopLimit">Save limit</button>
-          <small class="hint" style="flex:1">Once a player has spent this much today (Pacific time), the game won't let them
-            buy more until tomorrow. It caps what one stolen card, or one kid on a parent's card, can cost you in refunds
-            and $15 dispute fees.</small>
-        </div>
-        <div class="msg" id="shopMsg"></div>
-        <p class="note" id="shopStats" style="margin-top:8px"></p>
-        <h3 style="margin:16px 0 6px;font-size:14px">Exclusives (real money only)</h3>
-        <p class="note">Each needs its own Stripe product and Payment Link at exactly this price (the game adds which item it is to the
-          link). Same success page as above. Leave a box empty to hide that item from the game.</p>
-        <div id="moneyLinks"></div>
-        <div class="tableWrap" style="margin-top:12px">
-          <table>
-            <thead><tr><th>When</th><th>Player</th><th class="r">Paid</th><th class="r">Credits</th><th></th></tr></thead>
-            <tbody id="shopBuys"></tbody>
-          </table>
-        </div>
-        <small class="hint">A purchase with no player means the checkout wasn't opened from the game (no player id came
-          with it): find who paid in Stripe and give them the credits with <b>Credits</b> on the Players page. Refund in
-          Stripe and the credits come back off by themselves.</small>
       </div>
       <h2>Human check (Cloudflare Turnstile)</h2>
       <div class="card">
@@ -598,18 +767,6 @@ button.primary{background:var(--ink);color:#121417}
         <small class="hint">Open sign-ups let anyone make an account with no invite code: the quickest way to get a whole
           school playing. Friends' invite links always work without a code. Pause sign-ups (Security) still stops everything.</small>
       </div>
-      <h2>Invites and streaks</h2>
-      <div class="card">
-        <p class="note" id="invSum">…</p>
-        <p class="note">An invite pays a free box to both players when the friend finishes 10 runs, unless both accounts
-          were used on the same computer. A play streak pays 25 credits a day of streak (up to 175) and a free box every 7th day.</p>
-        <div class="row" style="align-items:flex-start;gap:24px">
-          <div class="tableWrap" style="flex:1"><table><thead><tr><th>Brought the most friends</th><th class="r">Joined</th><th class="r">Boxes</th></tr></thead>
-            <tbody id="invTop"></tbody></table></div>
-          <div class="tableWrap" style="flex:1"><table><thead><tr><th>Longest streaks now</th><th class="r">Days</th><th class="r">Best</th></tr></thead>
-            <tbody id="invStreaks"></tbody></table></div>
-        </div>
-      </div>
       <h2>Admin passcode</h2>
       <div class="card">
         <p class="note" id="pcState">Needed to delete accounts.</p>
@@ -627,6 +784,7 @@ button.primary{background:var(--ink);color:#121417}
 </div>
 
 <div class="chartTip" id="chartTip" hidden></div>
+<div class="tip2" id="tip2" hidden role="tooltip"></div>
 <div class="modalBack hide" id="banModal">
   <div class="modal wide">
     <h3>Ban <span id="banName"></span></h3>
@@ -709,10 +867,12 @@ const S1 = ['Proving Ground','Overpass','Switchback','Ribbon','Cauldron','Steppi
   'Needle Pass','Kettle Bowl','Splinter Row','Blackwater','Anvil Yard','Cinder Loop','Longshadow','Furrow',
   'Gallows Reach','Slate Vault','Pilot Light','Wraith Line','Ironclad','Deadfall','Hollow Bend','Last Ember',
   'Endless Horizon'].map((name, i) => ({ id: 'c' + (i + 1), name }));
-// This season's maps (Season 4, live since 2026-11-16) in play order: must
-// match LEVELS in index.html. Replaced maps get new ids, so old times on
-// retired maps never show up on the new ones.
-const S2 = [['s5c1', 'Fifth Avenue'], ['s5c2', 'Brooklyn Bridge'], ['s5c3', 'Central Park'], ['s5c4', 'Liberty'],
+// Season 4's maps (live since 2026-11-16) in play order, as in the game's
+// file. From Season 5 a season's maps live in the database: the page asks
+// season_maps() with the admin token (loadSeasonMaps, below) and S2, "this
+// season's maps", becomes that list; Season 4 then joins the older seasons.
+// No later season's maps are named in this file.
+const SEASON4 = [['s5c1', 'Fifth Avenue'], ['s5c2', 'Brooklyn Bridge'], ['s5c3', 'Central Park'], ['s5c4', 'Liberty'],
   ['s5c5', 'Champs-Élysées'], ['s5c6', 'Tour Eiffel'], ['s5c7', 'Montmartre'], ['s5c8', 'Louvre'],
   ['s5c9', 'Westminster'], ['s5c10', 'Tower Bridge'], ['s5c11', 'The City'], ['s5c12', 'Piccadilly'],
   ['s5c13', 'Shibuya'], ['s5c14', 'Rainbow Bridge'], ['s5c15', 'Asakusa'], ['s5c16', 'Shuto Expressway']]
@@ -736,7 +896,7 @@ const PREV2 = [['s2c1', 'Launch Pad'], ['s2c29', 'Proving Ground'], ['s2c18', 'P
   ['s2c23', 'Gauntlet'], ['s2c14', 'Knife Edge'], ['s2c31', 'Freefall'], ['s2c16', 'Apex Predator']]
   .map(([id, name], i) => ({ id, name, sec: Math.floor(i / 4), tag: 'ABCD'[Math.floor(i / 4)] + ((i % 4) + 1) }));
 const SECTIONS = ['Section A', 'Section B', 'Section C', 'Section D'];
-const S2_IDS = new Set(S2.map((c) => c.id));
+let S2 = SEASON4, S2_IDS = new Set(S2.map((c) => c.id)), CUR_LABEL = 'Season 4';
 const COURSE_NAME = {};
 S1.forEach((c) => { COURSE_NAME[c.id] = c.name + ' (old)'; });
 S2.forEach((c) => { COURSE_NAME[c.id] = c.tag + ' ' + c.name; });
@@ -755,6 +915,30 @@ PREV2.forEach((c) => { COURSE_NAME[c.id] = c.name + ' (Season 1)'; });
   // replaced on 2026-10-26
   ['s4m6', 'Hourglass (first)'], ['s4m15', 'Needle Drop']]
   .forEach(([id, name]) => { COURSE_NAME[id] = name + ' (retired)'; });
+
+// the seasons before this one, newest first, for the selects
+const OLDER = [{ v: 'prev', label: 'Season 3', list: PREV }, { v: 'prev1', label: 'Season 2', list: PREV1 },
+  { v: 'prev2', label: 'Season 1', list: PREV2 }, { v: '1', label: 'Old maps (archive)', list: S1 }];
+const Seasons = { cur: null, next: null };
+const fromServer = (sm) => ((sm && sm.maps) || []).map((m) => ({ id: m.id, name: m.name || m.id, sec: m.section, tag: 'ABCD'[m.section] + (m.pos + 1) }));
+/** the live season's maps and the next one's, from the database (an admin gets every map whole) */
+async function loadSeasonMaps() {
+  try {
+    const cur = await rpc('season_maps');
+    Seasons.cur = cur;
+    if (cur && cur.maps && cur.maps.length) {
+      if (S2 === SEASON4) {
+        OLDER.unshift({ v: 's4', label: 'Season 4', list: SEASON4 });
+        SEASON4.forEach((c) => { COURSE_NAME[c.id] = c.name + ' (Season 4)'; });
+      }
+      S2 = fromServer(cur); S2_IDS = new Set(S2.map((c) => c.id)); CUR_LABEL = 'Season ' + cur.season;
+      S2.forEach((c) => { COURSE_NAME[c.id] = c.tag + ' ' + c.name; });
+    }
+    Seasons.next = cur ? await rpc('season_maps', { p_season: cur.season + 1 }) : null;
+    fromServer(Seasons.next).forEach((c) => { if (!COURSE_NAME[c.id]) COURSE_NAME[c.id] = c.name + ' (Season ' + Seasons.next.season + ', not out)'; });
+  } catch (e) { /* a database from before season_maps(): the lists in this file stand */ }
+  document.querySelectorAll('.curSeason').forEach((x) => { x.textContent = CUR_LABEL; });
+}
 
 const { createClient } = window.supabase;
 
@@ -853,6 +1037,7 @@ async function useToken(token) {
   $('cardAuth').classList.add('hide');
   $('panel').classList.remove('hide');
   say('authMsg', '');
+  await loadSeasonMaps();
   fillCourseSelects();
   route();
   await loadAll();
@@ -887,37 +1072,66 @@ if (storedToken()) useToken(storedToken()).then((ok) => { if (!ok) showSignIn('T
 else showSignIn('');
 
 /* --------------------------------------------------------------- pages */
-const PAGES = ['overview', 'players', 'runs', 'times', 'seasons', 'security', 'access', 'tracks', 'settings'];
+const PAGES = ['dash', 'players', 'runs', 'overview', 'maps', 'times', 'seasons', 'tracks', 'modes', 'economy', 'security', 'access', 'settings'];
+const PAGE_INFO = {
+  dash: ['Dashboard', 'How much the game is being played, right now and over time. Every time and day is Pacific time.'],
+  players: ['Players', 'Every account: credits, bans, passwords, real names, deleting.'],
+  runs: ['Run history', 'The game\'s own log of single attempts, newest first.'],
+  overview: ['Attempts in detail', 'From the game\'s own log of the latest attempts: why runs end, which maps are restarted most, who drives most.'],
+  maps: ['Season maps', 'The season\'s sections and maps: what is open and when, and how each map is driven.'],
+  times: ['Times', 'A map\'s leaderboard, any season. Delete a time that cannot be real.'],
+  seasons: ['Standings', 'The live season\'s overall and section leaders.'],
+  tracks: ['Player tracks', 'Tracks made in the track builder, and how many each player may keep.'],
+  modes: ['Escape and Eye of the Storm', 'The modes beside the season\'s maps.'],
+  economy: ['Credits and shop', 'Credits made and spent, boxes, the Race Pass, auctions, the season\'s pots, real-money purchases and invites.'],
+  security: ['Security and bans', 'The security feed, bans and blocks, pausing sign-ups, times to check.'],
+  access: ['Opening hours and access codes', 'When the game is open, and codes that let a player in outside those hours.'],
+  settings: ['Settings', 'The game\'s switches, messages, the human check, the invite code, backup and import, the admin passcode.']
+};
+let currentPage = 'dash';
 function route() {
-  const page = PAGES.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+  const page = PAGES.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dash';
+  currentPage = page;
   PAGES.forEach((p) => $('page-' + p).classList.toggle('hide', p !== page));
-  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.page === page));
-  if (page === 'settings') loadSettings();
+  document.querySelectorAll('#nav a').forEach((a) => {
+    a.classList.toggle('on', a.dataset.page === page);
+    if (a.dataset.page === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  $('pageTitle').textContent = PAGE_INFO[page][0];
+  $('pageSub').textContent = PAGE_INFO[page][1];
+  $('rangeRow').classList.toggle('hide', !Dash.PAGES.includes(page));
+  if (page === 'settings') { loadSettings(); loadSwitches(); }
+  if (page === 'economy') loadSettings();
   if (page === 'security') loadSecurity();
   if (page === 'access') loadAccess();
   if (page === 'tracks') loadTracks();
+  if (Dash.PAGES.includes(page)) { Dash.renderRange(); Dash.render(); }
+  Dash.watch();
 }
 addEventListener('hashchange', route);
 
 function fillCourseSelects() {
-  const rc = $('rfCourse');
-  if (rc.options.length === 1) {
-    const g2 = document.createElement('optgroup'); g2.label = 'Season 4';
-    S2.forEach((c) => g2.appendChild(new Option(c.tag + ' ' + c.name, c.id)));
-    const gp = document.createElement('optgroup'); gp.label = 'Season 3';
-    PREV.forEach((c) => gp.appendChild(new Option(c.tag + ' ' + c.name, c.id)));
-    const gq = document.createElement('optgroup'); gq.label = 'Season 2';
-    PREV1.forEach((c) => gq.appendChild(new Option(c.tag + ' ' + c.name, c.id)));
-    const gr = document.createElement('optgroup'); gr.label = 'Season 1';
-    PREV2.forEach((c) => gr.appendChild(new Option(c.tag + ' ' + c.name, c.id)));
-    const g1 = document.createElement('optgroup'); g1.label = 'Old maps (archive)';
-    S1.forEach((c) => g1.appendChild(new Option(c.name, c.id)));
-    rc.appendChild(g2); rc.appendChild(gp); rc.appendChild(gq); rc.appendChild(gr); rc.appendChild(g1);
-  }
+  const label = (c) => (c.tag ? c.tag + ' ' + c.name : c.name);
+  const next = fromServer(Seasons.next), nextLabel = next.length ? 'Season ' + Seasons.next.season + ' (not out yet)' : '';
+  const rc = $('rfCourse'), was = rc.value;
+  rc.textContent = '';
+  rc.appendChild(new Option('All', ''));
+  const group = (name, list) => { const g = document.createElement('optgroup'); g.label = name; list.forEach((c) => g.appendChild(new Option(label(c), c.id))); rc.appendChild(g); };
+  group(CUR_LABEL, S2);
+  if (next.length) group(nextLabel, next);
+  OLDER.forEach((o) => group(o.label, o.list));
+  rc.value = was;
+  const ts = $('tSeason'), tv = ts.value || '2';
+  ts.textContent = '';
+  ts.appendChild(new Option(CUR_LABEL, '2'));
+  if (next.length) ts.appendChild(new Option(nextLabel, 'next'));
+  OLDER.forEach((o) => ts.appendChild(new Option(o.label, o.v)));
+  ts.value = tv;
+  if (!ts.value) ts.value = '2';
   fillTimesCourse();
 }
 function fillTimesCourse() {
-  const v = $('tSeason').value, list = v === '1' ? S1 : v === 'prev' ? PREV : v === 'prev1' ? PREV1 : v === 'prev2' ? PREV2 : S2;
+  const v = $('tSeason').value, list = v === 'next' ? fromServer(Seasons.next) : ((OLDER.find((o) => o.v === v) || {}).list || S2);
   const sel = $('tCourse');
   sel.innerHTML = '';
   list.forEach((c) => sel.appendChild(new Option(c.tag ? c.tag + ' ' + c.name : c.name, c.id)));
@@ -1493,7 +1707,7 @@ $('btnRunCsv').addEventListener('click', () => {
 /* ------------------------------------------------------------ overview */
 function renderOverview() {
   $('ovRunWindow').textContent = runs.length;
-  const s2runs = runs.filter((r) => String(r.courseId).startsWith('s2'));
+  const s2runs = runs.filter((r) => S2_IDS.has(r.courseId));
   const fin = s2runs.filter((r) => outcomeOf(r) === 'finished');
   const now = Date.now();
   const earned = creditTotals.earned, spent = creditTotals.spent;
@@ -1850,9 +2064,9 @@ function renderDevices() {
   const list = (sec.devices || []).filter((d) => !find || [d.id, d.fp, d.last_ip, d.first_ip].concat(d.names || []).some((v) => String(v || '').toLowerCase().includes(find)));
   $('secDevices').innerHTML = list.slice(0, 200).map((d) =>
     '<tr><td class="mono" title="' + esc(d.id) + '">' + esc(shortId(d.id)) + (d.banned ? ' <span class="pill trm">blocked</span>' : '') + '</td><td>' +
-    (d.names || []).map(esc).join(', ') + '</td><td class="mono r">' + d.created + ' / 5</td><td class="mono r" title="fingerprint ' + esc(d.fp || '') + '">' +
+    (d.names || []).map(esc).join(', ') + '</td><td class="mono r">' + esc(d.created) + ' / 5</td><td class="mono r" title="fingerprint ' + esc(d.fp || '') + '">' +
     Math.max(0, (d.same_fp || 1) - 1) + (d.fp_banned ? ' <span class="pill trm">blocked</span>' : '') + '</td><td class="mono">' + esc(d.last_ip || '—') +
-    '</td><td class="mono r">' + d.runs_24h + '</td><td class="mono">' + ago(Date.parse(d.last_seen)) + '</td><td class="r" style="white-space:nowrap">' +
+    '</td><td class="mono r">' + esc(d.runs_24h) + '</td><td class="mono">' + ago(Date.parse(d.last_seen)) + '</td><td class="r" style="white-space:nowrap">' +
     (d.banned ? '<button class="small" data-act="unblock" data-kind="device" data-value="' + esc(d.id) + '">Unblock</button>'
       : '<button class="small danger" data-act="block" data-kind="device" data-value="' + esc(d.id) + '">Block</button>') +
     (d.fp && !d.fp_banned ? ' <button class="small" data-act="block" data-kind="fp" data-value="' + esc(d.fp) + '">Block fingerprint</button>' : '') +
@@ -1943,7 +2157,7 @@ function renderTracks() {
   $('trkList').innerHTML = list.map((t) =>
     '<tr><td class="name"><b>' + esc(t.name) + '</b> <span class="mono" style="color:var(--dim)">u' + esc(t.id) + '</span></td><td>' + esc(t.author || '—') + realTag(t.uid) +
     '</td><td>' + (t.pub ? '<span class="pill fin">public</span>' : '<span class="pill">private</span>') + '</td><td class="mono r">' + (t.len / 1000).toFixed(2) + ' km</td><td class="mono r">' +
-    t.pieces.length + '</td><td class="mono r">' + t.drivers + '</td><td>' + (t.record ? esc(t.record.n) + ' <span class="mono">' + fmt(t.record.t) + '</span>' : '—') +
+    esc((t.pieces || []).length) + '</td><td class="mono r">' + esc(t.drivers) + '</td><td>' + (t.record ? esc(t.record.n) + ' <span class="mono">' + fmt(t.record.t) + '</span>' : '—') +
     '</td><td class="mono">' + ago(t.updated) + '</td><td class="r"><button class="small danger" data-act="trkdel" data-id="' + esc(t.id) + '" data-name="' + esc(t.name) + '">Delete</button></td></tr>').join('') ||
     '<tr><td colspan="9" class="empty">' + (trackList.length ? 'No track matches.' : 'No player tracks yet.') + '</td></tr>';
 }
@@ -1954,7 +2168,7 @@ async function loadLimits() {
   $('limPlayers').innerHTML = players.map((p) => '<option value="' + esc(p.displayName) + '">').join('');
   try {
     const list = await rpc('admin_track_limits') || [];
-    $('limList').innerHTML = list.map((l) => '<tr><td class="name"><b>' + esc(l.name || '—') + '</b>' + realTag(l.uid) + '</td><td class="mono r">' + l.max +
+    $('limList').innerHTML = list.map((l) => '<tr><td class="name"><b>' + esc(l.name || '—') + '</b>' + realTag(l.uid) + '</td><td class="mono r">' + esc(l.max) +
       '</td><td class="mono r">' + l.tracks + '</td><td class="r"><button class="small" data-act="limreset" data-uid="' + esc(l.uid) + '" data-name="' + esc(l.name || '') +
       '">Back to 3</button></td></tr>').join('') || '<tr><td colspan="4" class="empty">Everyone has the normal 3.</td></tr>';
   } catch (e) {
@@ -2221,6 +2435,487 @@ document.addEventListener('click', () => {
   if (!pinnedTip) return;
   pinnedTip.classList.remove('pin'); pinnedTip = null; $('chartTip').hidden = true;
 });
+
+/* ============================================================ dashboard */
+/* How much the game is played: admin_activity() for the tiles (every
+   minute while this tab is showing) and admin_stats(range) for the charts
+   and the Maps, Modes, Economy and Security figures. Everything here is
+   built with elements and text nodes: no string from the server is ever
+   parsed as HTML. */
+const SVGNS = 'http://www.w3.org/2000/svg';
+/** an element; every string child becomes a text node */
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const k in (attrs || {})) {
+    const v = attrs[k];
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k === 'click') e.addEventListener('click', v);
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  kids.flat().forEach((c) => { if (c == null || c === false) return; e.appendChild(typeof c === 'object' ? c : document.createTextNode(String(c))); });
+  return e;
+}
+function sv(tag, attrs, text) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in (attrs || {})) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+const num = (v) => fmtCredits(Number(v) || 0);
+const pct = (a, b) => (b > 0 ? Math.round((a / b) * 100) + '%' : '—');
+const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const dayShort = (d) => Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10));
+const dayLong = (d) => WD[new Date(d + 'T00:00:00Z').getUTCDay()] + ' ' + d;
+const PT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const ptTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+/** a table: heads are 'Name' or ['Name', 'r'] (right-aligned); cells are strings, numbers or elements */
+function tbl(heads, rows, empty) {
+  const right = heads.map((x) => Array.isArray(x) && x[1] === 'r');
+  const t = h('table', null, h('thead', null, h('tr', null, heads.map((x, i) => h('th', { class: right[i] ? 'r' : '', text: Array.isArray(x) ? x[0] : x })))));
+  const tb = h('tbody');
+  rows.forEach((r) => tb.appendChild(h('tr', null, r.map((c, i) => h('td', { class: (right[i] ? 'r ' : '') + (typeof c === 'number' || right[i] ? 'mono' : '') }, typeof c === 'number' ? num(c) : c)))));
+  if (!rows.length) tb.appendChild(h('tr', null, h('td', { colspan: heads.length, class: 'empty', text: empty || 'No data yet.' })));
+  t.appendChild(tb);
+  return h('div', { class: 'tableWrap' }, t);
+}
+
+/* --------------------------------------------------------- the charts */
+// Series colours differ in lightness as well as hue (they stay apart for
+// colour-blind readers and in grey); every bar's exact numbers are in its
+// tooltip and in the chart's table.
+const KINDS = [
+  { key: 'season', label: 'Season maps', color: '#f2733f' },
+  { key: 'daily', label: 'Daily map', color: '#f7e3a1' },
+  { key: 'pot', label: 'Pot map', color: '#8fd0f5' },
+  { key: 'track', label: 'Players\' tracks', color: '#3d79c2' },
+  { key: 'escape', label: 'Escape', color: '#d6d9de' },
+  { key: 'eye', label: 'Eye of the Storm', color: '#8d6fc0' }];
+const chartState = {};
+function showTip(target, head, lines) {
+  const t = $('tip2');
+  t.textContent = '';
+  t.appendChild(h('b', { text: head }));
+  lines.forEach(([label, value, color]) => t.appendChild(h('div', null,
+    h('span', null, color ? h('i', { style: 'background:' + color }) : null, label), h('span', { text: value }))));
+  t.hidden = false;
+  const r = target.getBoundingClientRect(), w = t.offsetWidth, ht = t.offsetHeight;
+  t.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+  t.style.top = (r.top - ht - 8 > 4 ? Math.max(4, r.top + 6 - ht) : Math.min(innerHeight - ht - 4, r.top + 30)) + 'px';
+}
+function hideTip() { $('tip2').hidden = true; }
+/**
+ * One chart in `host`. o: {id, title, sub, labels, long (the full labels),
+ * series: [{key, label, color, values}], type: 'stack' | 'line', shade (a
+ * flag a bar), decimal, wide, controls (elements for its header), note}.
+ * Stacked bars add the series up; a line chart draws each on its own.
+ */
+function drawChart(host, o) {
+  const st = chartState[o.id] || (chartState[o.id] = { off: new Set(), table: false });
+  const shown = o.series.filter((s) => !st.off.has(s.key));
+  const n = o.labels.length, line = o.type === 'line';
+  const fv = (v) => (o.decimal ? String(Math.round(v * 10) / 10) : num(v));
+  host.textContent = '';
+  host.className = 'cbox' + (o.wide ? ' wide' : '');
+  host.dataset.chart = o.id;
+  const redraw = () => drawChart(host, o);
+  const tableBtn = h('button', { class: 'small' + (st.table ? ' on' : ''), type: 'button', 'aria-pressed': st.table ? 'true' : 'false', text: 'Table',
+    click: () => { st.table = !st.table; redraw(); } });
+  host.appendChild(h('div', { class: 'chead' },
+    h('div', null, h('h4', { text: o.title }), h('div', { class: 'sub', text: o.sub || '' })),
+    h('div', { class: 'row', style: 'gap:6px;align-items:center' }, o.controls || null, tableBtn)));
+  if (o.series.length > 1) {
+    host.appendChild(h('div', { class: 'legend' }, o.series.map((s) => h('button', { type: 'button', class: st.off.has(s.key) ? 'off' : '',
+      'aria-pressed': st.off.has(s.key) ? 'false' : 'true', title: 'Show or hide ' + s.label,
+      click: () => { if (st.off.has(s.key)) st.off.delete(s.key); else st.off.add(s.key); redraw(); } },
+    h('i', { style: 'background:' + s.color }), s.label))));
+  }
+  const empty = !n || o.series.every((s) => s.values.every((v) => !Number(v)));
+  if (empty) { host.appendChild(h('div', { class: 'empty', text: o.empty || 'No data yet.' })); if (o.note) host.appendChild(h('small', { class: 'hint', text: o.note })); return; }
+  const tot = (i) => shown.reduce((a, s) => a + (Number(s.values[i]) || 0), 0);
+  if (!st.table) {
+    const W = Math.max(300, Math.round(host.clientWidth || 520)), H = o.height || 210, L = 42, R = line && shown.length > 1 ? 8 : 6, T = 16, B = 22;
+    let top = 0;
+    for (let i = 0; i < n; i++) top = Math.max(top, line ? Math.max(0, ...shown.map((s) => Number(s.values[i]) || 0)) : tot(i));
+    const max = niceMax(top), steps = !o.decimal && max <= 5 ? max : (String(max)[0] === '2' ? 4 : 5);
+    const svg = sv('svg', { viewBox: '0 0 ' + W + ' ' + H, height: H, role: 'img', 'aria-label': o.title });
+    const Y = (v) => T + (1 - v / max) * (H - T - B), slot = (W - L - R) / n, bw = Math.max(1, Math.min(34, slot * 0.74));
+    const X = (i) => L + slot * (i + 0.5);
+    if (o.shade) o.shade.forEach((on, i) => { if (on) svg.appendChild(sv('rect', { x: L + slot * i, y: T, width: slot, height: H - T - B, fill: 'rgba(255,255,255,.04)' })); });
+    for (let k = 0; k <= steps; k++) {
+      const v = (max * k) / steps;
+      svg.appendChild(sv('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: k ? 'rgba(255,255,255,.06)' : 'rgba(255,255,255,.16)' }));
+      svg.appendChild(sv('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end' }, fmtNum(v)));
+    }
+    const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor((W - L - R) / 40))));
+    for (let i = 0; i < n; i++) if (i % every === 0) svg.appendChild(sv('text', { x: X(i), y: H - 6, 'text-anchor': 'middle' }, o.labels[i]));
+    if (line) {
+      shown.forEach((s) => {
+        svg.appendChild(sv('polyline', { points: s.values.map((v, i) => X(i) + ',' + Y(Number(v) || 0)).join(' '), fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+        s.values.forEach((v, i) => svg.appendChild(sv('circle', { cx: X(i), cy: Y(Number(v) || 0), r: n > 40 ? 1.5 : 3, fill: s.color, class: 'cb', 'data-s': s.key, 'data-v': Number(v) || 0 })));
+      });
+    } else {
+      for (let i = 0; i < n; i++) {
+        let acc = 0;
+        shown.forEach((s) => {
+          const v = Number(s.values[i]) || 0;
+          if (!v) return;
+          const y1 = Y(acc + v), y0 = Y(acc);
+          svg.appendChild(sv('rect', { x: X(i) - bw / 2, y: y1, width: bw, height: Math.max(0.5, y0 - y1 - (shown.length > 1 && y0 - y1 > 3 ? 1 : 0)), fill: s.color, class: 'cb', 'data-s': s.key, 'data-v': v }));
+          acc += v;
+        });
+        if (n <= 16 && slot > 24 && acc) svg.appendChild(sv('text', { x: X(i), y: Y(acc) - 4, 'text-anchor': 'middle', class: 'val' }, fv(acc)));
+      }
+    }
+    // one hover and keyboard target a bar, the full height of the chart
+    for (let i = 0; i < n; i++) {
+      const head = (o.long && o.long[i]) || o.labels[i];
+      const lines = shown.map((s) => [s.label, fv(Number(s.values[i]) || 0), s.color]);
+      if (!line && shown.length > 1) lines.push(['Total', fv(tot(i))]);
+      const hit = sv('rect', { x: L + slot * i, y: T, width: slot, height: H - T - B, class: 'hit', tabindex: 0,
+        'aria-label': head + ': ' + lines.map((x) => x[0] + ' ' + x[1]).join(', ') });
+      hit.addEventListener('mouseenter', () => showTip(hit, head, lines));
+      hit.addEventListener('focus', () => showTip(hit, head, lines));
+      hit.addEventListener('mouseleave', hideTip);
+      hit.addEventListener('blur', hideTip);
+      svg.appendChild(hit);
+    }
+    host.appendChild(svg);
+  } else {
+    const multi = o.series.length > 1 && !line;
+    host.appendChild(h('div', { class: 'ctable' }, tbl([o.xName || 'When'].concat(o.series.map((s) => [s.label, 'r']), multi ? [['Total', 'r']] : []),
+      o.labels.map((l, i) => [(o.long && o.long[i]) || l].concat(o.series.map((s) => h('span', { 'data-s': s.key, 'data-v': Number(s.values[i]) || 0, text: fv(Number(s.values[i]) || 0) })),
+        multi ? [fv(o.series.reduce((a, s) => a + (Number(s.values[i]) || 0), 0))] : [])))));
+  }
+  if (o.note) host.appendChild(h('small', { class: 'hint', text: o.note }));
+}
+/** a small line with no axes, for a tile */
+function spark(values) {
+  const W = 96, H = 22, n = values.length, max = Math.max(1, ...values);
+  const svg = sv('svg', { viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, class: 'spark', 'aria-hidden': 'true' });
+  if (n > 1) svg.appendChild(sv('polyline', { points: values.map((v, i) => (2 + (i / (n - 1)) * (W - 4)) + ',' + (H - 2 - (v / max) * (H - 4))).join(' '), fill: 'none', stroke: '#9aa1aa', 'stroke-width': 1.5 }));
+  return svg;
+}
+
+/* ------------------------------------------------- loading and refresh */
+const Dash = {
+  act: null, stats: null, range: '14', hod: 7, statsAt: 0, actAt: 0, timer: 0, busy: false, err: '', refreshes: 0,
+  PAGES: ['dash', 'maps', 'modes', 'economy', 'security'],
+  words(e) {
+    return /admin_activity|admin_stats|PGRST202|does not exist|schema cache/i.test(e.message)
+      ? 'These figures need the newest database: run supabase/schema.sql in the Supabase SQL Editor. Everything else on this page works without it.'
+      : 'Could not load the figures: ' + e.message;
+  },
+  async loadAct() {
+    try { this.act = await rpc('admin_activity'); this.actAt = Date.now(); this.err = ''; }
+    catch (e) { this.err = this.words(e); }
+    this.renderTiles();
+  },
+  async loadStats() {
+    try { this.stats = await rpc('admin_stats', { p_range: this.range }); this.statsAt = Date.now(); this.err = ''; }
+    catch (e) { this.err = this.words(e); }
+    this.render();
+  },
+  /** everything again (the Reload button, a new range, coming back to the tab) */
+  async refresh(all) {
+    if (this.busy || !storedToken() || $('panel').classList.contains('hide')) return;
+    this.busy = true; this.refreshes++;
+    try {
+      await this.loadAct();
+      if (all || !this.stats || Date.now() - this.statsAt > 5 * 60000) await this.loadStats();
+    } finally { this.busy = false; }
+  },
+  /** every minute while the tab is showing and one of these pages is open */
+  watch() {
+    clearInterval(this.timer); this.timer = 0;
+    const on = !document.hidden && !$('panel').classList.contains('hide') && this.PAGES.includes(currentPage);
+    $('dashLive').textContent = on ? 'refreshes every minute' : (document.hidden ? 'paused while this tab is hidden' : '');
+    if (!on) return;
+    if (Date.now() - this.actAt > 55000) this.refresh(false);
+    this.timer = setInterval(() => this.refresh(false), 60000);
+  },
+  setRange(r) { this.range = r; this.refresh(true); },
+  render() { this.renderTiles(); this.renderCharts(); renderMapsPage(); renderModes(); renderEconomy(); renderSecChart(); this.renderRange(); },
+  renderRange() {
+    const seg = $('rangeSeg');
+    seg.textContent = '';
+    [['7', '7 days'], ['14', '14 days'], ['30', '30 days'], ['season', 'Season']].forEach(([v, label]) =>
+      seg.appendChild(h('button', { type: 'button', class: this.range === v ? 'on' : '', 'data-range': v, text: label, click: () => this.setRange(v) })));
+  },
+  /** "+12% against the same time last week" */
+  trend(now, was, words) {
+    if (!(was > 0)) return null;
+    const d = Math.round(((now - was) / was) * 100);
+    return { cls: d > 0 ? 'up' : d < 0 ? 'down' : '', text: (d > 0 ? '+' : d < 0 ? '−' : '') + Math.abs(d) + '% ' + words, title: 'Now ' + num(now) + ', then ' + num(was) };
+  },
+  renderTiles() {
+    const box = $('dashTiles'), a = this.act, s = this.stats;
+    $('dashErr').textContent = this.err;
+    $('dashErr').classList.toggle('hide', !this.err);
+    box.textContent = '';
+    const tile = (n, label, tr, extra, live) => box.appendChild(h('div', { class: 'tile' + (live ? ' live' : '') },
+      h('div', { class: 'l', text: label }), h('div', { class: 'n', text: n }),
+      h('div', { class: 't ' + ((tr && tr.cls) || ''), title: (tr && tr.title) || '', text: (tr && tr.text) || '' }), extra || null));
+    if (!a) {
+      ['Last 15 minutes', 'Last hour', 'Last 3 hours', 'Last 24 hours', 'Last 7 days', 'Runs today', 'New accounts today'].forEach((l) => tile('—', l, null));
+      $('dashWhen').textContent = this.err ? '' : 'Loading…';
+      return;
+    }
+    const win = (w, label, live, extra) => {
+      const tr = this.trend(w.maps.players, w.week_ago.players, 'on last week') || this.trend(w.players, w.day_ago.players, 'on yesterday') ||
+        { cls: '', text: w.players ? 'nobody then last week' : '', title: '' };
+      if (tr.title) tr.title += ' (the same stretch of the clock; against last week it is map runs on both sides)';
+      tile(num(w.players), label, tr, extra, live);
+    };
+    win(a.m15, 'Players, last 15 minutes', true, h('div', { class: 'x', text: num(a.m5.players) + ' in the last 5 minutes' }));
+    win(a.h1, 'Players, last hour', false, h('div', { class: 'x', text: num(a.h1.runs) + ' runs' }));
+    win(a.h3, 'Players, last 3 hours', false, h('div', { class: 'x', text: num(a.h3.runs) + ' runs' }));
+    win(a.h24, 'Players, last 24 hours', false, s ? spark(s.hours24.map((x) => x.players)) : null);
+    tile(num(a.d7.players), 'Players, last 7 days', this.trend(a.d7.players, a.d7.before.players, 'on the 7 days before'),
+      s ? spark(s.days.slice(-14).map((x) => x.players)) : null);
+    tile(num(a.today_span.runs), 'Runs started today',
+      this.trend(a.today_maps.runs, a.week_ago_span.runs, 'on last ' + WD[new Date(a.today + 'T00:00:00Z').getUTCDay()] + ' by now') ||
+      this.trend(a.today_span.runs, a.yesterday_span.runs, 'on yesterday by now'),
+      h('div', { class: 'x', text: num(a.today_span.players) + ' players today' }));
+    tile(num(a.new_today), 'New accounts today', { cls: '', text: 'yesterday ' + num(a.new_yesterday) + ' · 7 days ' + num(a.new_7d), title: 'The 7 days before those: ' + num(a.new_7d_before) },
+      h('div', { class: 'x', text: num(a.accounts) + ' accounts in all' }));
+    $('dashWhen').textContent = 'Updated ' + ptTime.format(new Date(a.at)) + ' Pacific';
+    $('dashOpen').textContent = !a.hours_on ? 'Open at all hours' : a.open_now ? 'Open now (school hours)' : 'Closed now (outside school hours)';
+    $('dashOpen').className = 'pill' + (a.open_now || !a.hours_on ? ' on' : '');
+  },
+  renderCharts() {
+    const s = this.stats, a = this.act;
+    if (!s) return;
+    const season = s.range === 'season', D = s.days, Wk = s.weeks;
+    const rangeWords = season ? 'since ' + s.from : 'the last ' + D.length + ' days';
+    const logDays = D.filter((d) => d.src === 'log').length;
+    // 1. the last 24 hours
+    drawChart($('chHours'), { id: 'hours', wide: true, title: 'Runs started per hour, last 24 hours', xName: 'Hour (Pacific)',
+      sub: 'Every mode, from the run tickets. Pacific time. Shaded: school hours.',
+      labels: s.hours24.map((x) => String(x.hour).padStart(2, '0')), long: s.hours24.map((x) => dayLong(x.d) + ' ' + String(x.hour).padStart(2, '0') + ':00 to ' + String(x.hour).padStart(2, '0') + ':59'),
+      shade: s.hours24.map((x) => x.open), series: KINDS.map((k) => ({ ...k, values: s.hours24.map((x) => x[k.key]) })) });
+    // 2. runs a day (a week, over a season)
+    const rows = season && D.length > 31 ? Wk : D, byWeek = rows === Wk;
+    const lab = byWeek ? Wk.map((w) => dayShort(w.w)) : D.map((d) => dayShort(d.d));
+    const lng = byWeek ? Wk.map((w) => 'Week of ' + dayLong(w.w)) : D.map((d) => dayLong(d.d) + (d.src === 'log' ? ' (from the game\'s own notes)' : ''));
+    const note = logDays ? logDays + ' of these days are older than the run tickets and come from the game\'s own notes (written by players\' browsers): a guide, not a count.' : '';
+    drawChart($('chDays'), { id: 'days', title: 'Runs started per ' + (byWeek ? 'week' : 'day') + ', ' + rangeWords, xName: byWeek ? 'Week' : 'Day', note,
+      sub: 'Every run started, by what was driven. Pacific days' + (byWeek ? ', weeks from Monday.' : '.') + ' Click a name to hide it.',
+      labels: lab, long: lng, series: KINDS.map((k) => ({ ...k, values: rows.map((x) => x[k.key]) })) });
+    // 3. players a day
+    drawChart($('chPlayers'), { id: 'players', type: 'line', title: 'Players per ' + (byWeek ? 'week' : 'day') + ', ' + rangeWords, xName: byWeek ? 'Week' : 'Day',
+      sub: 'Players who started at least one run, each counted once a ' + (byWeek ? 'week' : 'day') + '. In the whole range: ' + num(s.players) + ' different players.',
+      labels: lab, long: lng, series: [{ key: 'players', label: 'Players', color: '#ebedf0', values: rows.map((x) => x.players) }] });
+    // 4. when in the day
+    const hk = this.hod === 14 ? 'runs14' : 'runs7', hd = s.hod[0] ? s.hod[0][this.hod === 14 ? 'days14' : 'days7'] : 0;
+    const seg = h('div', { class: 'seg' }, [7, 14].map((v) => h('button', { type: 'button', class: this.hod === v ? 'on' : '', 'data-hod': v, text: v + ' days', click: () => { this.hod = v; this.renderCharts(); } })));
+    drawChart($('chHod'), { id: 'hod', decimal: true, title: 'When in the day they play', xName: 'Hour (Pacific)', controls: seg,
+      sub: 'Average runs started in each hour, over the ' + hd + ' days with any play in the last ' + this.hod + '. Pacific time. Shaded: 8 to 3.',
+      labels: s.hod.map((x) => String(x.hour).padStart(2, '0')), long: s.hod.map((x) => String(x.hour).padStart(2, '0') + ':00 to ' + String(x.hour).padStart(2, '0') + ':59'),
+      shade: s.hod.map((x) => x.hour >= 8 && x.hour <= 15),
+      series: [{ key: 'avg', label: 'Runs an hour (average)', color: '#f2733f', values: s.hod.map((x) => x[hk]) }] });
+    // 5. new accounts
+    drawChart($('chNew'), { id: 'new', title: 'New accounts per day, ' + (season ? rangeWords : 'the last ' + D.length + ' days'), xName: 'Day',
+      sub: 'Accounts made each Pacific day. In the range: ' + num(D.reduce((x, d) => x + d.signups, 0)) + '.',
+      labels: D.map((d) => dayShort(d.d)), long: D.map((d) => dayLong(d.d)), series: [{ key: 'signups', label: 'New accounts', color: '#8fd0f5', values: D.map((d) => d.signups) }] });
+    // 6. how runs end
+    const fin = D.reduce((x, d) => x + d.fin, 0), part = D.reduce((x, d) => x + d.part, 0), all = D.reduce((x, d) => x + d.runs, 0);
+    drawChart($('chEnds'), { id: 'ends', title: 'How runs end, ' + rangeWords, xName: byWeek ? 'Week' : 'Day',
+      sub: 'Finished ' + pct(fin, all) + ' · counted part-runs ' + pct(part, all) + ' · left or restarted ' + pct(all - fin - part, all) + ' of ' + num(all) + ' runs started.',
+      labels: lab, long: lng, series: [
+        { key: 'fin', label: 'Finished', color: '#8fd0f5', values: rows.map((x) => x.fin) },
+        { key: 'part', label: 'Counted part-run', color: '#f7e3a1', values: rows.map((x) => x.part) },
+        { key: 'left', label: 'Left or restarted', color: '#5b626c', values: rows.map((x) => Math.max(0, x.runs - x.fin - x.part)) }] });
+    // sittings, returning players, history
+    const f = $('dashFacts'), si = s.sittings || {};
+    f.textContent = '';
+    const fact = (n, l) => f.appendChild(h('div', null, h('b', { text: n }), h('span', { text: l })));
+    fact(si.sittings ? String(si.runs_median) : '—', 'runs in a sitting (the middle one; average ' + (si.runs_avg == null ? '—' : si.runs_avg) + ')');
+    fact(si.sittings ? si.mins_median + ' min' : '—', 'a sitting lasts (the middle one; average ' + (si.mins_avg == null ? '—' : si.mins_avg) + ' min)');
+    fact(num(si.sittings), 'sittings by ' + num(si.players) + ' players (map runs, two weeks at most)');
+    if (a) fact(num(a.returning_7d) + ' of ' + num(a.d7.players), 'of the last 7 days\' players had played before those days');
+    if (a) fact(num(a.d30.players), 'different players in the last 30 days' + (a.history_days < 30 ? ' (only ' + a.history_days + ' days are known)' : ''));
+    $('dashHistory').textContent = s.first_day
+      ? 'The figures begin on ' + s.first_day + '. Run tickets are kept two weeks, so each day is written down as it passes: longer ranges fill in from here on. A sitting is one player\'s runs under five minutes apart.'
+      : 'No play has been recorded yet.';
+    // do new players come back
+    const R = (s.retention || []).filter((r) => r.signups > 0).slice(-14).reverse();
+    const rt = $('dashRetention');
+    rt.textContent = '';
+    rt.appendChild(tbl(['Accounts made on', ['New accounts', 'r'], ['Played that day', 'r'], ['The next day', 'r'], ['A week later to the day', 'r'], ['Any time in the week after', 'r']],
+      R.map((r) => [dayLong(r.d), r.signups, r.d0 + ' (' + pct(r.d0, r.signups) + ')', r.d1_known ? r.d1 + ' (' + pct(r.d1, r.signups) + ')' : 'not yet',
+        r.d7_known ? r.d7 + ' (' + pct(r.d7, r.signups) + ')' : 'not yet', r.wk + ' (' + pct(r.wk, r.signups) + ')' + (r.d7_known ? '' : ' so far')]), 'No new accounts in the last 30 days.'));
+  }
+};
+document.addEventListener('visibilitychange', () => Dash.watch());
+let resizeT = 0;
+addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (Dash.stats) Dash.render(); }, 180); });
+$('btnDashReload').addEventListener('click', () => Dash.refresh(true));
+
+/* ------------------------------------------------------- maps and season */
+const SECTION_LETTER = 'ABCD';
+const mapLabel = (m) => SECTION_LETTER[m.section] + (m.pos + 1) + ' ' + (m.name || (S2.find((c) => c.id === m.id) || {}).name || m.id);
+function renderSections(host, sm, label, live) {
+  host.appendChild(h('h2', { text: label }));
+  if (!sm || !sm.maps || !sm.maps.length) {
+    host.appendChild(h('p', { class: 'note', text: live
+      ? 'This season\'s maps are in the game\'s own file (as every season up to 4 was): all of them are open, and nothing here opens by the clock.'
+      : 'No maps are in the database for it yet.' }));
+    return;
+  }
+  const rows = [];
+  for (let k = 0; k < 4; k++) {
+    const ms = sm.maps.filter((m) => m.section === k);
+    if (!ms.length) continue;
+    const at = ms[0].opens_at, open = ms.every((m) => m.open);
+    rows.push(['Section ' + SECTION_LETTER[k], ms.length, ms.map((m) => m.name || m.id).join(', '),
+      at ? PT.format(new Date(at)) + ' Pacific' : 'no date set',
+      h('span', { class: 'pill' + (open ? ' on' : ''), text: open ? 'Open' : at && at > sm.now ? 'Opens later' : !at ? 'Closed: no date' : 'Closed: the season has not begun' })]);
+  }
+  host.appendChild(tbl(['Section', ['Maps', 'r'], 'Names', 'Opens', 'State'], rows));
+}
+function renderMapsPage() {
+  const sec = $('mapSections');
+  sec.textContent = '';
+  renderSections(sec, Seasons.cur, CUR_LABEL + ' (live)', true);
+  if (Seasons.next && Seasons.next.maps && Seasons.next.maps.length) renderSections(sec, Seasons.next, 'Season ' + Seasons.next.season + ' (next)', false);
+  sec.appendChild(h('small', { class: 'hint', text: 'Opening times are set in the Supabase SQL Editor with set_season_opening(season, first day): no page can change them. A closed map\'s name and road are not given to players.' }));
+  const s = Dash.stats, host = $('mapTable');
+  if (!s) { host.textContent = ''; return; }
+  const M = s.maps || [];
+  drawChart($('chMaps'), { id: 'maps', wide: true, title: 'Runs started on each map, the last two weeks', xName: 'Map',
+    sub: 'From the run tickets (kept two weeks). Each bar: finished, counted part-runs, and left or restarted.',
+    labels: M.map((m) => SECTION_LETTER[m.section] + (m.pos + 1)), long: M.map(mapLabel), series: [
+      { key: 'fin', label: 'Finished', color: '#8fd0f5', values: M.map((m) => m.finishes) },
+      { key: 'part', label: 'Counted part-run', color: '#f7e3a1', values: M.map((m) => m.partials) },
+      { key: 'left', label: 'Left or restarted', color: '#5b626c', values: M.map((m) => Math.max(0, m.starts - m.finishes - m.partials)) }] });
+  host.textContent = '';
+  const most = Math.max(1, ...M.map((m) => m.starts));
+  host.appendChild(tbl(['Map', 'State', ['Starts', 'r'], '', ['Finishes', 'r'], ['Finish %', 'r'], ['Players', 'r'], ['Median', 'r'], ['Best', 'r'], ['On the board', 'r'],
+    ['Bronze', 'r'], ['Silver', 'r'], ['Gold', 'r'], ['Ace', 'r']],
+  M.map((m) => [mapLabel(m), m.open ? 'Open' : 'Closed', m.starts, h('span', { class: 'mbar', style: 'width:' + Math.round((m.starts / most) * 70) + 'px' }), m.finishes, pct(m.finishes, m.starts),
+    m.players, m.median_ms ? fmt(m.median_ms) : '—', m.best_ms ? fmt(m.best_ms) : '—', m.board, m.medals[0], m.medals[1], m.medals[2], m.medals[3]]),
+  'No season maps.'));
+}
+
+/* ----------------------------------------------------------------- modes */
+function renderModes() {
+  const s = Dash.stats;
+  if (!s) return;
+  const D = s.days, m = s.modes || {};
+  const one = (id, key, title, color) => drawChart($(id), { id, title, xName: 'Day', sub: 'Runs started each Pacific day, ' + (s.range === 'season' ? 'since ' + s.from : 'the last ' + D.length + ' days') +
+    '. In the range: ' + num(D.reduce((a, d) => a + d[key], 0)) + '.', labels: D.map((d) => dayShort(d.d)), long: D.map((d) => dayLong(d.d)),
+  series: [{ key, label: 'Runs', color, values: D.map((d) => d[key]) }],
+  note: 'Escape and Eye of the Storm tickets are kept two days: a day is only written down if this page was opened within two days of it.' });
+  one('chEscape', 'escape', 'Escape: runs per day', '#d6d9de');
+  one('chEye', 'eye', 'Eye of the Storm: runs per day', '#8d6fc0');
+  const e = $('escapeBest');
+  e.textContent = '';
+  e.appendChild(h('p', { class: 'note', text: num(m.escape_players) + ' players have a best distance.' }));
+  e.appendChild(tbl(['Furthest ever', ['Distance', 'r']], (m.escape_best || []).map((r) => [r.name, (r.meters / 1000).toFixed(2) + ' km']), 'Nobody has driven it yet.'));
+  const y = $('eyeBest');
+  y.textContent = '';
+  y.appendChild(h('p', { class: 'note', text: (m.eye_on ? 'Switched ON for every player.' : 'Switched off for players (testers named in the eye setting can still drive it).') + ' ' + num(m.eye_players) + ' players have a day\'s best.' }));
+  y.appendChild(tbl(['Best days', ['Eyes', 'r'], ['Time', 'r'], 'Day'], (m.eye_best || []).map((r) => [r.name, r.eyes, fmt(r.ms), r.day]), 'Nobody has driven it yet.'));
+  const p = m.eye_perf || {}, pf = $('eyePerf');
+  pf.textContent = '';
+  pf.appendChild(h('p', { class: 'note', text: num(p.runs) + ' frame-rate records from ' + num(p.players) + ' players; ' + num(p.players_under_30fps) + ' of them usually under 30 frames a second.' }));
+  pf.appendChild(tbl(['Graphics preset', ['Records', 'r'], ['Players', 'r'], ['Middle fps', 'r'], ['Slowest tenth fps', 'r'], ['Worst frames (ms)', 'r'], ['Triangles', 'r'], ['Runs under 30 fps', 'r']],
+    (p.presets || []).map((r) => [r.preset, r.runs, r.players, String(r.median_fps), String(r.slowest_tenth_fps), String(r.median_worst_ms), r.median_tris, r.runs_under_30fps]), 'No records yet.'));
+}
+
+/* --------------------------------------------------------------- economy */
+const POT_NAME = ['Section A', 'Section B', 'Section C', 'Section D', 'The season'];
+function renderEconomy() {
+  const s = Dash.stats;
+  if (!s) return;
+  const e = s.economy || {}, D = s.days, words = s.range === 'season' ? 'since ' + s.from : 'the last ' + D.length + ' days';
+  const by = (list) => { const o = {}; (list || []).forEach((r) => { o[r.d] = r; }); return o; };
+  const cd = by(e.credit_days), bd = by(e.box_days), pd = by(e.purchase_days);
+  const made = (e.credit_days || []).reduce((a, r) => a + Number(r.made), 0), spent = (e.credit_days || []).reduce((a, r) => a + Number(r.spent), 0);
+  const f = $('ecoFacts'), pu = e.purchases || {}, au = e.auctions || {}, pa = e.pass || {};
+  f.textContent = '';
+  const fact = (n, l) => f.appendChild(h('div', null, h('b', { text: n }), h('span', { text: l })));
+  fact(num(made), 'credits made, ' + words);
+  fact(num(spent), 'credits spent, ' + words);
+  fact(num(e.in_pockets), 'credits in players\' pockets now');
+  fact(num((e.box_days || []).reduce((a, r) => a + Number(r.boxes), 0)), 'boxes opened, ' + words);
+  fact('$' + (Number(pu.cents || 0) / 100).toFixed(2), num(pu.n) + ' purchases, ' + words + ' (ever: $' + (Number(pu.all_cents || 0) / 100).toFixed(2) + ' in ' + num(pu.all_n) + '; ' + num(pu.refunded) + ' refunded in the range)');
+  fact(num(au.sold), 'auctions sold for ' + num(au.volume) + ' credits (' + num(au.open) + ' open now, ' + num(au.listed) + ' listed, ' + num(au.unsold) + ' unsold)');
+  fact(num(pa.players), 'players on the Race Pass (' + num(pa.plus) + ' with Pass+, ' + num(Number(pa.free_tiers || 0) + Number(pa.plus_tiers || 0)) + ' tiers claimed)');
+  drawChart($('chCredits'), { id: 'credits', type: 'line', title: 'Credits made and spent per day, ' + words, xName: 'Day',
+    sub: 'From the credit ledger: everything paid to players, and everything they spent. Pacific days.',
+    labels: D.map((d) => dayShort(d.d)), long: D.map((d) => dayLong(d.d)), series: [
+      { key: 'made', label: 'Made', color: '#8fd0f5', values: D.map((d) => Number((cd[d.d] || {}).made) || 0) },
+      { key: 'spent', label: 'Spent', color: '#f2733f', values: D.map((d) => Number((cd[d.d] || {}).spent) || 0) }] });
+  drawChart($('chBoxes'), { id: 'boxes', title: 'Boxes opened per day, ' + words, xName: 'Day', sub: 'Times a player opened boxes: paid for with credits, or free.',
+    labels: D.map((d) => dayShort(d.d)), long: D.map((d) => dayLong(d.d)), series: [
+      { key: 'paid', label: 'Paid', color: '#f2733f', values: D.map((d) => (Number((bd[d.d] || {}).opens) || 0) - (Number((bd[d.d] || {}).free) || 0)) },
+      { key: 'free', label: 'Free', color: '#f7e3a1', values: D.map((d) => Number((bd[d.d] || {}).free) || 0) }] });
+  drawChart($('chBuys'), { id: 'buys', decimal: true, title: 'Money taken per day (US dollars), ' + words, xName: 'Day', sub: 'Purchases the Stripe webhook recorded, refunds left out. Nothing here asks Stripe.',
+    labels: D.map((d) => dayShort(d.d)), long: D.map((d) => dayLong(d.d)), series: [{ key: 'usd', label: 'Dollars', color: '#8fd0f5', values: D.map((d) => (Number((pd[d.d] || {}).cents) || 0) / 100) }] });
+  const k = $('ecoKinds'), top = Math.max(1, ...(e.credit_kinds || []).map((r) => Math.max(Number(r.made), Number(r.spent))));
+  k.textContent = '';
+  k.appendChild(tbl(['Where from, where to', ['Times', 'r'], ['Made', 'r'], '', ['Spent', 'r'], ''],
+    (e.credit_kinds || []).map((r) => [r.kind, Number(r.n), Number(r.made), h('span', { class: 'mbar cool', style: 'width:' + Math.round((Number(r.made) / top) * 90) + 'px' }),
+      Number(r.spent), h('span', { class: 'mbar', style: 'width:' + Math.round((Number(r.spent) / top) * 90) + 'px' })]), 'No credits moved in this range.'));
+  const p = $('ecoPots');
+  p.textContent = '';
+  p.appendChild(h('p', { class: 'note', text: e.pots_on ? 'The season\'s pots are on: every counted run adds to its section\'s pot and the season\'s; the leader of each standing takes it when the season closes.' : 'The season\'s pots are switched off.' }));
+  p.appendChild(tbl(['Pot', ['Credits in it', 'r'], ['Added by runs', 'r'], 'Held by', ['Their maps', 'r']],
+    (e.pots || []).map((r) => [POT_NAME[r.pot] || 'Pot ' + r.pot, r.open ? Number(r.amount) : 'not open yet', Number(r.added), r.holder || '—', r.holder_maps == null ? '—' : r.holder_maps]), 'No pots.'));
+  if ((e.pot_wins || []).length) {
+    p.appendChild(h('h3', { class: 'sub3', text: 'Pots paid' }));
+    p.appendChild(tbl(['Season', 'Pot', 'Won by', ['Credits', 'r']], e.pot_wins.map((r) => [r.label, POT_NAME[r.pot] || 'Pot ' + r.pot, r.name, Number(r.amount)])));
+  }
+}
+
+/* -------------------------------------------------- security, by the day */
+function renderSecChart() {
+  const s = Dash.stats;
+  if (!s) return;
+  const sec = s.security || {}, D = s.days, ev = sec.events || [];
+  const totals = {};
+  ev.forEach((r) => { totals[r.kind] = (totals[r.kind] || 0) + Number(r.n); });
+  const kinds = Object.keys(totals).sort((a, b) => totals[b] - totals[a]), topK = kinds.slice(0, 5), cols = ['#f2733f', '#f7e3a1', '#8fd0f5', '#3d79c2', '#d6d9de', '#5b626c'];
+  const at = (d, test) => ev.filter((r) => r.d === d && test(r.kind)).reduce((a, r) => a + Number(r.n), 0);
+  const series = topK.map((kd, i) => ({ key: 'k' + i, label: kd, color: cols[i], values: D.map((d) => at(d.d, (x) => x === kd)) }));
+  if (kinds.length > 5) series.push({ key: 'other', label: 'Everything else', color: cols[5], values: D.map((d) => at(d.d, (x) => !topK.includes(x))) });
+  drawChart($('chSec'), { id: 'sec', wide: true, title: 'Security events per day, ' + (s.range === 'season' ? 'since ' + s.from : 'the last ' + D.length + ' days'), xName: 'Day',
+    sub: 'Lines in the security feed, by kind. ' + num(sec.account_bans) + ' accounts banned now, ' + num(sec.blocks) + ' computers, browsers or networks blocked. Sign-ups are ' +
+      (sec.signups_paused ? 'PAUSED' : sec.open_signups ? 'open to anyone' : 'by invite code') + '.',
+    labels: D.map((d) => dayShort(d.d)), long: D.map((d) => dayLong(d.d)), series: series.length ? series : [{ key: 'none', label: 'Events', color: cols[0], values: D.map(() => 0) }],
+    empty: 'No security events in this range.' });
+}
+
+/* ------------------------------------------------- the game's switches */
+const SWITCHES = [
+  ['eye', 'Eye of the Storm (the open-world mode)', 'off; {"on": true} opens it to every player, {"testers": ["Name"]} to those players only'],
+  ['eye_rules', 'Eye of the Storm: its numbers', 'the built-in ones'],
+  ['partial_runs', 'Counted part-runs: a run that got most of the way counts where runs are counted, never as a time', 'on, from 70% of the way'],
+  ['season_pots', 'The season\'s pots: runs add credits to a pot for each section and the season; the leader takes it at the end', 'on'],
+  ['daily_box', 'Free boxes for the first run of the day ("n": 0 to 3)', '1'],
+  ['season', 'The season now running ("n"), when it should not be worked out', 'one more than the seasons closed'],
+  ['season_maps', 'Maps the Podium Pass pays on (seasons before the database held the maps)', 'the live season\'s maps'],
+  ['signups', 'New accounts paused (changed on Security and bans)', 'not paused'],
+  ['sessions', 'Sign-ins end by themselves after 12 hours ({"on": false} stops that)', 'on'],
+  ['trade_hold', 'Hours a computer must be known before its account can sell, auction or bid', '24'],
+  ['auction_rules', 'Auctions: account age in days, finishes needed, and the floor price', '3 days, 30 finishes, floor on'],
+  ['legacy_claims', 'Old Firebase accounts can still be claimed by name', 'off'],
+  ['run_clock', 'How far a run\'s time may fall short of the real time it took ("pct", "ms")', '3% + 1 s'],
+  ['bot_lines', 'Refuse recordings that follow the test driver\'s lines', 'on']];
+async function loadSwitches() {
+  const host = $('switchList');
+  try {
+    const rows = await q(sb.from('settings').select('key, value').in('key', SWITCHES.map((x) => x[0])));
+    const by = {};
+    rows.forEach((r) => { by[r.key] = r.value; });
+    host.textContent = '';
+    host.appendChild(tbl(['Setting', 'What it does', 'Now'], SWITCHES.map(([key, what, def]) => [h('span', { class: 'mono', text: key }), what,
+      key in by ? h('span', { class: 'mono swOn', text: JSON.stringify(by[key]).slice(0, 300) }) : h('span', { class: 'mono', text: 'not set: ' + def })])));
+  } catch (e) { host.textContent = e.message; }
+}
 </script>
 </body>
 </html>
