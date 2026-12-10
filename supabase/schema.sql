@@ -7397,6 +7397,32 @@ begin
   if array_length(done, 1) > 0 then raise notice 'Closed: %', array_to_string(done, ', '); end if;
 end $$;
 
+-- ------------------------------------------- Season 5's floors (2026-12-09)
+-- A map's floor was 70% of the test driver's time, "a lap no car can
+-- drive". On Season 5's roads the test driver is far from the limit (on
+-- ice most of all), so real players drove under it and were told "That
+-- time is faster than the map allows." The floor of a Season 5 map is now
+-- no more than its length at an average of 75 m/s (270 km/h from a standing
+-- start): still a lap no car can drive. The recording, the checkpoints and
+-- the real-time clock check every run as before.
+-- Everyone who lost a time to the old floor gets 5 000 credits, once (the
+-- game shows it the next time they are on the menu: kind 'comp'). A run
+-- refused for the floor is void with its time kept and no wall_ms.
+do $$
+begin
+  insert into public.credit_events (uid, delta, kind, note)
+  select distinct r.uid, 5000, 'comp', 'fast floor 2026-12'
+  from public.runs r join public.course_rules c on c.course_id = r.course_id
+  where r.course_id ~ '^s6c[0-9]+$' and r.status = 'void' and r.wall_ms is null and r.time_ms is not null
+    and r.started_at < timestamptz '2026-12-11 00:00:00-08'
+    and c.ref_ms is not null and c.len_m > 0
+    and r.time_ms < round(c.ref_ms * 0.7) + 1 and r.time_ms >= c.len_m / 75.0 * 1000
+    and exists (select 1 from public.profiles p where p.id = r.uid)
+    and not exists (select 1 from public.credit_events e where e.uid = r.uid and e.kind = 'comp' and e.note = 'fast floor 2026-12');
+  update public.course_rules set floor_ms = least(floor_ms, round(len_m / 75.0 * 1000)::integer)
+  where course_id ~ '^s6c[0-9]+$' and len_m > 0;
+end $$;
+
 -- ------------------------------------------------------------- live updates
 -- The game follows these tables as they change (leaderboards, balances,
 -- races). Deletions carry the whole old row so boards can drop it.

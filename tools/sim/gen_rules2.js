@@ -29,7 +29,7 @@ function best(data, configs) {
 function seasonRow(id, data) {
   const g = geo(data);
   const b = best(data, [{ aggr: 1 }, { aggr: 1.3, boost: 1 }, { aggr: 1.6, boost: 1 }, { aggr: 1.3, boost: 1, handbrake: 1 }]);
-  const floor = b ? 0.7 * b : g.len / 50;
+  const floor = b ? Math.min(0.7 * b, g.len / 75) : g.len / 75;   // (never over the length at 75 m/s: the test driver is far from the limit on some roads)
   return { best: b, floor, sql: `('${id}', ${r1(g.start[0])}, ${r1(g.start[1])}, ${r1(g.start[2])}, ${r1(g.finish[0])}, ${r1(g.finish[1])}, ${r1(g.finish[2])}, ${r1(g.gateR)}, ${Math.round(floor * 1000)}, ${b ? Math.round(b * 1000) : 'null'}, ${Math.round(g.len)}, ${arr(g.cps)}, ${g.side === null ? 'null' : g.side})` };
 }
 /** the statement that stores rows of course_rules (it can be run again) */
@@ -58,7 +58,7 @@ if (!process.argv.includes('seasonOnly')) {
     const g = geo(data);
     const b = best(data, [{ aggr: 1.3, boost: 1 }]);
     if (!b) fails++;
-    const floor = b ? 0.7 * b : g.len / 50;
+    const floor = b ? Math.min(0.7 * b, g.len / 75) : g.len / 75;   // (never over the length at 75 m/s: the test driver is far from the limit on some roads)
     slowest = Math.min(slowest, g.len / floor);
     days.push(`('d${key}', ${r1(g.start[0])}, ${r1(g.start[1])}, ${r1(g.start[2])}, ${r1(g.finish[0])}, ${r1(g.finish[1])}, ${r1(g.finish[2])}, ${r1(g.gateR)}, ${Math.round(floor * 1000)}, ${b ? Math.round(b * 1000) : 'null'}, ${Math.round(g.len)}, ${arr(g.cps)}, null)`);
   }

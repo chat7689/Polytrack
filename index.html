@@ -6345,7 +6345,7 @@ const Cloud = {
             '. Thanks for supporting aiPolytrack!');
           Garage.load();
           PodiumPass.load(true);
-        } else if (row && row.kind === 'gift_levels') {
+        } else if (row && (row.kind === 'gift_levels' || row.kind === 'comp')) {
           setTimeout(() => Gifts.check(true), 2600);
         } else if (row && /^auction_(refund|sale|won|unsold)$/.test(row.kind)) {
           const it = Catalog.get(row.note), nm = it ? it.name : 'an item';
@@ -21232,10 +21232,23 @@ const Gifts = {
     this.busy = true;
     try {
       const key = 'giftSeen:' + Cloud.user.uid, seen = Number(Prefs.get(key, 0)) || 0;
-      const rows = (await Cloud.q(Cloud.sb.from('credit_events').select('id, note').eq('uid', Cloud.user.uid).eq('kind', 'gift_levels')
+      const all = (await Cloud.q(Cloud.sb.from('credit_events').select('id, note, kind, delta').eq('uid', Cloud.user.uid).in('kind', ['gift_levels', 'comp'])
         .gt('id', seen).gte('created_at', new Date(Date.now() - 14 * 864e5).toISOString()).order('id'))) || [];
+      if (all.length) Prefs.set(key, all[all.length - 1].id);
+      // (credits given back for a fault of the game's: said once, on the menu)
+      const comp = all.filter((r) => r.kind === 'comp').reduce((a, r) => a + (Number(r.delta) || 0), 0);
+      if (comp > 0) {
+        Sound.creditWin();
+        await UI.ask('', {
+          title: 'Sorry about that',
+          html: 'Some Season 5 maps were wrongly refusing fast times as "faster than the map allows". That is fixed: your times count now. ' +
+            'One of yours was turned away, so here are <b>' + fmtCredits(comp) + ' credits</b> to make up for it.',
+          icon: '<span class="askGift"><b style="font-size:22px">+' + fmtCredits(comp) + '</b><small>CREDITS</small></span>',
+          ok: 'Thanks', cancel: null, gift: true
+        });
+      }
+      const rows = all.filter((r) => r.kind === 'gift_levels');
       if (rows.length) {
-        Prefs.set(key, rows[rows.length - 1].id);
         const n = rows.reduce((a, r) => a + (Number(r.note) || 0), 0);
         await Garage.load();
         const lv = Garage.road && Garage.road.level;
