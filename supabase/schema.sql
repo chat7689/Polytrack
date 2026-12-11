@@ -7315,6 +7315,10 @@ revoke all on all tables in schema public from anon;
 grant select, insert, update, delete on all tables in schema public to anon, authenticated;
 revoke all on public.admin_sessions, public.admin_login_fails, public.admin_accounts from anon, authenticated;
 revoke update, delete, truncate on public.admin_log from anon, authenticated;
+-- nobody but the owner empties a table or hangs a trigger on one (row level
+-- security does not cover TRUNCATE; the game's API offers no such call, so
+-- this only shuts a door nothing uses)
+revoke truncate, references, trigger on all tables in schema public from anon, authenticated;
 grant usage, select on all sequences in schema public to anon, authenticated;
 
 -- functions: signed-in players (each one checks its own rules); the admin

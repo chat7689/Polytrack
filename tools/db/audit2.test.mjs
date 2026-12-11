@@ -253,4 +253,12 @@ await sale('Ann', 'Cat', 'car:wedge', 3000);
 F = await feed();
 ok(F.length === 2 && /Cat/.test(F[1].detail) && /same computer/.test(F[1].detail), 'and a sale between two accounts of one computer');
 ok((await rows("select 1 from public.auctions where status = 'sold'")).length === 3, 'all three sales went through: the feed stops nothing');
+// no player or visitor holds TRUNCATE, REFERENCES or TRIGGER on any table
+{
+  const r = await t.owner(`select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'r' and (has_table_privilege('anon', c.oid, 'truncate') or has_table_privilege('authenticated', c.oid, 'truncate')
+      or has_table_privilege('anon', c.oid, 'trigger') or has_table_privilege('authenticated', c.oid, 'trigger')
+      or has_table_privilege('anon', c.oid, 'references') or has_table_privilege('authenticated', c.oid, 'references'))`);
+  ok(r.rows.length === 0, 'no table can be emptied or hooked by a player: ' + r.rows.map((x) => x.relname).join(', '));
+}
 done();
