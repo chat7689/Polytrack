@@ -619,7 +619,7 @@ h3.sub3{font-size:13.5px;font-weight:600;margin:18px 0 6px}
       <h2>Recent admin actions</h2>
       <div class="card tableWrap">
         <table>
-          <thead><tr><th>When</th><th>Action</th><th>Who / what</th><th>Details</th></tr></thead>
+          <thead><tr><th>When</th><th>Action</th><th>Who / what</th><th>Details</th><th>Admin</th><th>Network</th></tr></thead>
           <tbody id="secActions"></tbody>
         </table>
       </div>
@@ -2041,8 +2041,9 @@ async function loadSecurityExtra() {
   try {
     const log = await rpc('admin_actions', { p_limit: 60 });
     $('secActions').innerHTML = log.map((a) => '<tr><td class="mono" title="' + esc(fmtWhen(a.at)) + '">' + ago(a.at) + '</td><td>' + esc(a.action) +
-      '</td><td><b>' + esc(a.target || '') + '</b></td><td>' + esc(a.detail || '') + '</td></tr>').join('') || none(4, 'Nothing yet.');
-  } catch (e) { $('secActions').innerHTML = none(4, old(e) ? 'Run supabase/schema.sql to see this.' : esc(e.message)); }
+      '</td><td><b>' + esc(a.target || '') + '</b></td><td>' + esc(a.detail || '') + '</td><td class="mono">' + esc(a.admin || '—') +
+      '</td><td class="mono">' + esc(a.ip || '—') + '</td></tr>').join('') || none(6, 'Nothing yet.');
+  } catch (e) { $('secActions').innerHTML = none(6, old(e) ? 'Run supabase/schema.sql to see this.' : esc(e.message)); }
   try {
     const r = await q(sb.from('settings').select('value').eq('key', 'signups').maybeSingle());
     const paused = !!(r && r.value && r.value.on === false);

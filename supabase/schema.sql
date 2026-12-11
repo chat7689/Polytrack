@@ -1017,6 +1017,11 @@ begin
   end if;
   if h is null or extensions.crypt(coalesce(p_password, ''), h) <> h then
     insert into public.admin_login_fails (ip, username) values (v_ip, left(u, 64));
+    -- (one line when a network locks itself out, not one per wrong try)
+    if (select count(*) from public.admin_login_fails where ip = v_ip) = 10 then
+      insert into public.admin_log (action, target, detail)
+        values ('admin sign-in locked', left(u, 64), '10 wrong passwords from ' || coalesce(nullif(v_ip, ''), 'an unknown network'));
+    end if;
     return jsonb_build_object('error', 'That username and password do not match.');
   end if;
   delete from public.admin_sessions where expires_at < now();
@@ -1096,10 +1101,12 @@ end $$;
 
 -- signing out ends this token's session
 create or replace function public.admin_logout() returns void
-language sql volatile security definer set search_path = public, pg_temp as $$
+language plpgsql volatile security definer set search_path = public, pg_temp as $$
+begin
+  if public.is_admin() then insert into public.admin_log (action, target, detail) values ('admin sign-out', '', ''); end if;
   delete from public.admin_sessions
-  where token_hash = public._token_hash(nullif(current_setting('request.headers', true), '')::json ->> 'x-admin-token')
-$$;
+  where token_hash = public._token_hash(nullif(current_setting('request.headers', true), '')::json ->> 'x-admin-token');
+end $$;
 
 -- the calling player's profile; refuses anyone not signed in, without a
 -- profile, or banned
@@ -2030,6 +2037,10 @@ create table if not exists public.admin_log (
   target text,
   detail text
 );
+-- which admin login did it, and from which network (2026-12-10). Both are
+-- written by the trigger below, never by whoever adds the line.
+alter table public.admin_log add column if not exists ip text;
+alter table public.admin_log add column if not exists admin text;
 -- what blocked computers (and people getting round blocks) have tried,
 -- for the admin's Security page; one line per computer and kind an hour
 create table if not exists public.security_events (
@@ -2065,6 +2076,50 @@ create or replace function public._log(p_action text, p_target text, p_detail te
 language sql security definer set search_path = public, pg_temp as $$
   insert into public.admin_log (action, target, detail) values (p_action, left(coalesce(p_target, ''), 200), left(coalesce(p_detail, ''), 500))
 $$;
+-- Every line of the admin log is stamped here with the time, the network it
+-- came from and the admin login whose token was used, whatever the line
+-- itself claims: a line cannot be back-dated or put in another admin's name.
+-- (No token: the owner in the SQL Editor, or the sign-in line itself.)
+create or replace function public._admin_log_stamp() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare h json := coalesce(nullif(current_setting('request.headers', true), ''), '{}')::json; who text;
+begin
+  select s.username into who from public.admin_sessions s
+    where s.token_hash = public._token_hash(h ->> 'x-admin-token') and s.expires_at > now();
+  new.at := now();
+  new.ip := nullif(public._client_ip(), '');
+  new.admin := left(coalesce(who, case when new.action = 'admin sign-in' then new.target end), 64);
+  new.action := left(new.action, 60);
+  new.target := left(new.target, 200);
+  new.detail := left(new.detail, 500);
+  return new;
+end $$;
+drop trigger if exists admin_log_stamp on public.admin_log;
+create trigger admin_log_stamp before insert on public.admin_log for each row execute function public._admin_log_stamp();
+-- The admin page can also change most tables directly (a valid admin token
+-- opens them, see the admin_all policies). Those edits went unrecorded: a
+-- stolen token could hand out credits or items and leave no line. Each such
+-- row is now a line in the log. Changes made inside the game's and the admin
+-- page's functions are not repeated here (they run as the owner, and the
+-- ones that matter write their own line).
+create or replace function public._admin_audit() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+declare r jsonb; d text;
+begin
+  if not public.is_admin() then return null; end if;
+  r := case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end;
+  -- (what the row is, never what a setting holds: the invite code lives there)
+  d := concat_ws(' ', nullif(r ->> 'course_id', ''), nullif(r ->> 'item', ''), nullif(r ->> 'kind', ''),
+                 case when r ? 'delta' then 'delta ' || (r ->> 'delta') end,
+                 case when r ? 'time_ms' then (r ->> 'time_ms') || ' ms' end,
+                 case when r ? 'count' then 'x' || (r ->> 'count') end,
+                 case when tg_table_name = 'profiles' then nullif(r ->> 'display_name', '') end,
+                 case when r ? 'banned' then 'banned ' || (r ->> 'banned') end);
+  insert into public.admin_log (action, target, detail)
+    values ('direct ' || lower(tg_op) || ': ' || tg_table_name,
+            coalesce(r ->> 'uid', r ->> 'user_id', r ->> 'key', r ->> 'code', r ->> 'id', r ->> 'season', ''), d);
+  return null;
+end $$;
 
 -- Coach's username check: the word it found (for the message), or null.
 -- Letters swapped for look-alike numbers and stretched letters are seen
@@ -2292,7 +2347,8 @@ create or replace function public.admin_actions(p_limit integer) returns jsonb
 language plpgsql stable security definer set search_path = public, pg_temp as $$
 begin
   perform public._require_admin();
-  return coalesce((select jsonb_agg(jsonb_build_object('at', (extract(epoch from at) * 1000)::bigint, 'action', action, 'target', target, 'detail', detail) order by id desc)
+  return coalesce((select jsonb_agg(jsonb_build_object('at', (extract(epoch from at) * 1000)::bigint, 'action', action, 'target', target, 'detail', detail,
+      'ip', ip, 'admin', admin) order by id desc)
     from (select * from public.admin_log order by id desc limit least(greatest(coalesce(p_limit, 50), 1), 500)) x), '[]'::jsonb);
 end $$;
 -- new accounts that look like someone getting round a block: the same
@@ -5510,7 +5566,7 @@ end $$;
 /** one finished auction, once */
 create or replace function public._auction_settle(p_id bigint) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare a public.auctions; f integer;
+declare a public.auctions; f integer; why text;
 begin
   select * into a from public.auctions where id = p_id and status = 'open' and ends_at <= now() for update skip locked;
   if not found then return; end if;
@@ -5520,6 +5576,21 @@ begin
     insert into public.credit_events (uid, delta, kind, note) values (a.seller, a.bid - f, 'auction_sale', a.item);
     insert into public.credit_events (uid, delta, kind, note) values (a.bidder, 0, 'auction_won', a.item);
     update public.auctions set status = 'sold', fee = f, settled_at = now() where id = a.id;
+    -- An auction is the one way credits pass from one account to another.
+    -- A sale between two accounts of one computer, or at many times what
+    -- the item is worth, is a line in the security feed (nothing is undone:
+    -- the owner decides).
+    begin
+      if public._same_computer(a.seller, a.bidder) then why := 'both accounts have used the same computer';
+      elsif a.bid >= 20000 and a.bid >= 50 * coalesce((select sell from public.items where id = a.item), 1) then why := 'far above what the item is worth';
+      end if;
+      if why is not null then
+        insert into public.security_events (kind, name, detail)
+          values ('auction transfer', left((select display_name from public.profiles where id = a.seller), 40),
+                  left(a.item || ' sold for ' || a.bid || ' credits to ' || coalesce((select display_name from public.profiles where id = a.bidder), '?') || ': ' || why, 300));
+      end if;
+    exception when others then null;       -- (the feed never stops a sale)
+    end;
   else
     perform public._auction_give(a.seller, a.item);
     insert into public.credit_events (uid, delta, kind, note) values (a.seller, 0, 'auction_unsold', a.item);
@@ -5748,6 +5819,8 @@ begin
     exit when not exists (select 1 from public.access_codes where code = k);
   end loop;
   insert into public.access_codes (code, label, expires_at) values (k, left(coalesce(btrim(p_label), ''), 60), p_until);
+  -- (the code itself is not written down: the log says only that one was made)
+  perform public._log('access code made', left(coalesce(btrim(p_label), ''), 60), 'works until ' || to_char(p_until at time zone 'America/Los_Angeles', 'YYYY-MM-DD HH24:MI'));
   return jsonb_build_object('code', k, 'until', (extract(epoch from p_until) * 1000)::bigint);
 end $$;
 create or replace function public.admin_access_codes() returns jsonb
@@ -5763,6 +5836,8 @@ create or replace function public.admin_delete_access_code(p_code text) returns 
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   perform public._require_admin();
+  perform public._log('access code deleted', (select label from public.access_codes where code = p_code),
+    (select count(*) from public.access_grants where code = p_code) || ' players had used it');
   delete from public.access_grants where code = p_code;
   delete from public.access_codes where code = p_code;
 end $$;
@@ -6018,6 +6093,7 @@ create or replace function public.admin_set_track_limit(p_uid uuid, p_max intege
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   perform public._require_admin();
+  perform public._log('track limit', coalesce((select display_name from public.profiles where id = p_uid), p_uid::text), 'may keep ' || coalesce(p_max, 3) || ' tracks');
   if p_max is null or p_max = 3 then delete from public.track_limits where uid = p_uid; return; end if;
   if p_max not between 1 and 16 then raise exception 'A player can keep 1 to 16 tracks.' using errcode = 'P0001'; end if;
   if not exists (select 1 from public.profiles where id = p_uid) then raise exception 'No such player.' using errcode = 'P0001'; end if;
@@ -6136,6 +6212,8 @@ create or replace function public.admin_delete_track(p_id bigint) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   perform public._require_admin();
+  perform public._log('delete track', (select coalesce((select display_name from public.profiles where id = t.uid), t.uid::text) from public.user_tracks t where t.id = p_id),
+    'u' || p_id || coalesce(' ' || (select name from public.user_tracks where id = p_id), ''));
   delete from public.user_tracks where id = p_id;
   perform public._track_reset('u' || p_id, true);
 end $$;
@@ -6216,6 +6294,7 @@ create or replace function public.admin_clear_flags(p_uid uuid, p_course text) r
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   perform public._require_admin();
+  perform public._log('time cleared', coalesce((select display_name from public.profiles where id = p_uid), p_uid::text), 'looks fine: ' || coalesce(p_course, ''));
   delete from public.best_flags where uid = p_uid and course_id = p_course;
 end $$;
 -- the time is not fine: it goes, with its ghost, the medals it earned and
@@ -6262,6 +6341,7 @@ begin
   if v <> '' and v !~ '^[A-Za-z0-9_-]{8,100}$' then raise exception 'That doesn''t look like a Turnstile site key.' using errcode = '22023'; end if;
   insert into public.settings (key, value) values ('captcha', jsonb_build_object('site', v))
     on conflict (key) do update set value = excluded.value;
+  perform public._log('captcha', '', case when v = '' then 'switched off' else 'site key set' end);
   return jsonb_build_object('site', v);
 end $$;
 
@@ -6417,6 +6497,8 @@ declare
 begin
   perform public._require_admin();
   perform set_config('app.garage', 'on', true);
+  perform public._log('import', '', (select coalesce(string_agg(k || ' ' || jsonb_array_length(v), ', '), 'nothing')
+    from jsonb_each(coalesce(p, '{}'::jsonb)) e(k, v) where jsonb_typeof(v) = 'array'));
 
   -- players first, so everything else can be mapped to them
   n := 0;
@@ -6564,6 +6646,7 @@ begin
                           'updatedMs', public.server_ms());
   insert into public.settings (key, value) values ('notice', v)
     on conflict (key) do update set value = excluded.value;
+  perform public._log('notice', '', left('menu: ' || (v ->> 'menu') || ' | sign-in: ' || (v ->> 'login'), 500));
   return v;
 end $$;
 
@@ -7146,6 +7229,28 @@ begin
   end loop;
 end $$;
 
+-- The admin log is added to and read, never changed or emptied: not even
+-- with an admin token (a stolen one could otherwise wipe its own tracks).
+-- The owner can still tidy it in the SQL Editor.
+drop policy if exists admin_all on public.admin_log;
+drop policy if exists admin_read on public.admin_log;
+create policy admin_read on public.admin_log for select to anon, authenticated using (public.is_admin());
+drop policy if exists admin_add on public.admin_log;
+create policy admin_add on public.admin_log for insert to anon, authenticated with check (public.is_admin());
+-- a row changed directly with an admin token (not through a function) is logged
+do $$
+declare t text;
+begin
+  foreach t in array array['profiles', 'bests', 'ghosts', 'credit_events', 'inventory', 'garage', 'car_customization', 'settings', 'admins',
+                          'admin_notes', 'account_bans', 'bans', 'items', 'season_awards', 'user_tracks', 'track_limits', 'access_codes',
+                          'course_rules', 'purchases', 'security_events', 'best_flags', 'daily_results', 'referrals'] loop
+    if to_regclass('public.' || t) is null then continue; end if;
+    execute format('drop trigger if exists admin_audit on public.%I', t);
+    execute format('create trigger admin_audit after insert or update or delete on public.%I for each row '
+      || 'when (current_user in (''anon'', ''authenticated'')) execute function public._admin_audit()', t);
+  end loop;
+end $$;
+
 -- recordings: everyone's, except a run someone paid to hide (its owner still sees it)
 drop policy if exists player_read on public.ghosts;
 create policy player_read on public.ghosts for select to authenticated
@@ -7209,6 +7314,7 @@ grant usage on schema public to anon, authenticated;
 revoke all on all tables in schema public from anon;
 grant select, insert, update, delete on all tables in schema public to anon, authenticated;
 revoke all on public.admin_sessions, public.admin_login_fails, public.admin_accounts from anon, authenticated;
+revoke update, delete, truncate on public.admin_log from anon, authenticated;
 grant usage, select on all sequences in schema public to anon, authenticated;
 
 -- functions: signed-in players (each one checks its own rules); the admin
