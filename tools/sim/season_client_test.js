@@ -35,8 +35,10 @@ const ROWS = Array.from({ length: 16 }, (_, k) => ({ id: 's9c' + (k + 1), sectio
   data: { w: 12, steps: road(k), look: k % 4, blurb: 'A made-up road, number ' + (k + 1) + '.' } }));
 
 /** a game with these LEVELS, a server that answers with `server.answer()`, and timers that run when told to */
-function world(levels, season) {
+function world(levels, season, store) {
   const timers = [];
+  const kept = store || {};
+  const storage = { getItem: (k) => (k in kept ? kept[k] : null), setItem: (k, v) => { if (storage.full) throw new Error('full'); kept[k] = String(v); }, full: false };
   const W = {
     LEVELS: levels, COURSE_IDS: levels.filter((l) => !l.closed).map((l) => l.id), toasts: [], built: 0, loads: [], asks: 0,
     server: { mode: 'ok', off: 300000, opens: [null, null, null, null], rows: ROWS, season, hold: -1, whole: false },
@@ -70,9 +72,10 @@ function world(levels, season) {
   const validate = (d) => { W.built++; return m.validateCourse(d); };
   levels.forEach((lv, i) => { let d = null; if (!lv.closed) { try { d = m.validateCourse(lv.build()); } catch (e) { d = null; } } W.Game.data[i] = d; W.Game.playable[i] = !!d; });
   const quiet = { warn() {}, log() {}, error() {} };
-  W.SM = new Function('SEASON', 'LEVELS', 'COURSE_IDS', 'Game', 'Cloud', 'Medals', 'MiniMap', 'UI', 'SECTIONS', 'S4', 'SeasonData', 'validateCourse', 'LOBBY_I', 'setTimeout', 'clearTimeout', 'console', 'Royale',
-    code + '\nreturn SeasonMaps;')(season, W.LEVELS, W.COURSE_IDS, W.Game, W.Cloud, W.Medals, W.MiniMap, W.UI, m.SECTIONS, m.S4, m.SeasonData, validate, 999, W.setTimeout, W.clearTimeout, quiet, W.Royale = { sw: undefined, take(v) { this.sw = v; } });
+  W.SM = new Function('SEASON', 'LEVELS', 'COURSE_IDS', 'Game', 'Cloud', 'Medals', 'MiniMap', 'UI', 'SECTIONS', 'S4', 'SeasonData', 'validateCourse', 'LOBBY_I', 'setTimeout', 'clearTimeout', 'localStorage', 'console', 'Royale',
+    code + '\nreturn SeasonMaps;')(season, W.LEVELS, W.COURSE_IDS, W.Game, W.Cloud, W.Medals, W.MiniMap, W.UI, m.SECTIONS, m.S4, m.SeasonData, validate, 999, W.setTimeout, W.clearTimeout, storage, quiet, W.Royale = { sw: undefined, take(v) { this.sw = v; } });
   W.SM.bare = levels.every((l) => l.closed);
+  W.storage = storage; W.kept = kept;
   W.settle = async () => { for (let k = 0; k < 6; k++) await new Promise((r) => setImmediate(r)); };
   W.snap = () => JSON.stringify([W.LEVELS.map((l) => [l.id, l.name, !!l.closed]), W.COURSE_IDS, W.Game.playable.slice(0, 16)]);
   return W;
@@ -195,6 +198,51 @@ const ownLevels = () => ROWS.map((r) => m.SeasonData.level(r)).map((lv, k) => Ob
   W.server.rows = odd; crashed = '';
   try { await W.SM.load(true); } catch (e) { crashed = e.message; }
   ok(!crashed && W.LEVELS.filter((l) => !l.closed).every((l, k) => W.Game.data[W.LEVELS.indexOf(l)] && W.Game.data[W.LEVELS.indexOf(l)].valid), 'a row that passes the check but builds no road: no error, and every map left open is a real one (' + W.COURSE_IDS.length + ' of 16 open)' + crashed);
+
+  // ------------------------------------------------ the kept answer (a server that does not answer: 2026-12-11)
+  const shelf = {};
+  W = world(m.SeasonData.slots('s9c'), 9, shelf);
+  W.server.opens = [1, 1, null, null];
+  ok(await W.SM.load(true) === true && W.COURSE_IDS.length === 8, 'kept: the server answers, eight maps open');
+  const keptRaw = shelf['aipolytrack.seasonMaps'];
+  ok(typeof keptRaw === 'string' && JSON.parse(keptRaw).season === 9 && JSON.parse(keptRaw).maps.length === 16, 'kept: the answer is put away in this browser');
+  ok(JSON.parse(keptRaw).maps.filter((r) => r.data).length === 8 && !/Test Road (9|1[0-6])\b/.test(keptRaw), 'kept: a closed section has no road and no name in it');
+  const live = W.snap();
+  // the page is opened again while the server does not answer
+  W = world(m.SeasonData.slots('s9c'), 9, shelf);
+  W.server.mode = 'down';
+  ok(await W.SM.load(true) === true && W.snap() === live && W.COURSE_IDS.length === 8, 'kept: no answer on a fresh page: the maps as they last were');
+  ok(W.SM.failed && W.timer() && W.timer().ms === 30000, 'kept: and the server is still asked again in half a minute');
+  ok(shelf['aipolytrack.seasonMaps'] === keptRaw, 'kept: using the kept answer does not write it again');
+  // the server comes back with a third section open: its answer replaces the kept one
+  W.server.mode = 'ok'; W.server.opens = [1, 1, 1, null];
+  await W.fire();
+  ok(W.COURSE_IDS.length === 12 && !W.SM.failed && JSON.parse(shelf['aipolytrack.seasonMaps']).maps.filter((r) => r.data).length === 12, 'kept: the server\'s next answer takes over, and is the one kept');
+  // the boot path: nothing arrived in time, so the kept maps are shown, then the answer lands
+  W = world(m.SeasonData.slots('s9c'), 9, shelf);
+  ok(W.SM.fromKept() === true && W.COURSE_IDS.length === 12 && W.SM.on, 'kept: asked for directly (the menu came up before the server answered)');
+  W.server.opens = [1, 1, 1, 1];
+  ok(await W.SM.load(true) === true && W.COURSE_IDS.length === 16, 'kept: then the real answer');
+  ok(W.SM.fromKept() === false, 'kept: never used once the server\'s maps are in');
+  // what must not be used
+  const use = (change) => { const sh = {}; const k = JSON.parse(shelf['aipolytrack.seasonMaps']); change(k); sh['aipolytrack.seasonMaps'] = typeof k === 'string' ? k : JSON.stringify(k); const w = world(m.SeasonData.slots('s9c'), 9, sh); let r = 'threw'; try { r = w.SM.fromKept(); } catch (e) { r = 'threw'; } return [r, w]; };
+  ok(use((k) => { k.season = 8; })[0] === false, 'kept: another season\'s maps are not used');
+  ok(use((k) => { k.at = Date.now() - 4 * 86400000; })[0] === false, 'kept: nor an answer four days old');
+  ok(use((k) => { delete k.at; })[0] === false && use((k) => { k.maps = 'x'; })[0] === false, 'kept: nor one with no date or no list');
+  ok(use((k) => { k.maps = k.maps.slice(0, 5); })[0] === false, 'kept: nor one with the wrong number of maps');
+  let odd2 = use((k) => { k.maps[0].data = { w: 12, steps: [['ZZ', 1]] }; k.maps[1] = null; k.maps[2].id = '<img>'; });
+  ok(odd2[0] === true && !odd2[1].Game.playable[0] && !odd2[1].Game.playable[1] && !odd2[1].Game.playable[2] && odd2[1].Game.playable[3], 'kept: a spoiled row is a place that cannot be played, the rest are fine');
+  { const sh = { 'aipolytrack.seasonMaps': '{not json' }; const w = world(m.SeasonData.slots('s9c'), 9, sh); let r = 'threw'; try { r = w.SM.fromKept(); } catch (e) { r = 'threw'; } ok(r === false, 'kept: text that is not an answer is ignored'); }
+  // a page with its own maps never uses it, and a full storage harms nothing
+  W = world(ownLevels(), 9, shelf);
+  ok(W.SM.fromKept() === false, 'kept: a file with its own maps does not use it');
+  W = world(m.SeasonData.slots('s9c'), 9, {});
+  W.storage.full = true; W.server.opens = [1, null, null, null];
+  ok(await W.SM.load(true) === true && W.COURSE_IDS.length === 4, 'kept: storage that refuses to write changes nothing');
+  // the kept clock is never used: opening times go by the server's own answer
+  W = world(m.SeasonData.slots('s9c'), 9, shelf);
+  W.SM.fromKept();
+  ok(W.SM.skew === 0, 'kept: the kept answer does not set the clock');
 
   console.log(pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

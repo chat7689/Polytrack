@@ -5811,6 +5811,55 @@ const USERNAME_DOMAIN = '@chat7689.github.io';
 function usernameToEmail(name) { return (name || '').trim().toLowerCase() + USERNAME_DOMAIN; }
 function validUsername(name) { return /^[A-Za-z0-9_-]{3,14}$/.test(name || ''); }
 
+/* A stalled server (2026-12-11: for minutes every request hung for 10 to 40 s, and whoever was
+   on a menu looked at empty panels). A READ that has not answered in 15 s is given up and asked
+   once more; a write is left exactly as it was, since asking twice could do it twice. While the
+   server is plainly in trouble (three failures in half a minute) nothing is asked twice: a
+   struggling server is not helped by more questions. */
+const Net = {
+  READS: new Set(['play_status', 'season_maps', 'season_pots', 'get_notice', 'my_balance', 'my_pass', 'my_road', 'my_medals',
+    'my_career', 'my_rivals', 'medal_stars', 'item_supply', 'shop_links', 'unbox_news', 'public_credits', 'public_tracks',
+    'online_now', 'my_day']),
+  TIMEOUT: 15000, WAIT: 1500, bad: [],
+  /** the server's own fetch (the tests put theirs here) */
+  raw(input, init) { return fetch(input, init); },
+  /** the failure was the server not answering (dropped, timed out, out of connections): what is on screen stays */
+  down(e) { return /^db\/(unavailable|unknown|57014|PGRST00[0-3])$/.test(String(e && e.code)); },
+  trouble() { const t = Date.now(); this.bad = this.bad.filter((x) => t - x < 30000); return this.bad.length >= 3; },
+  /** a table read, or a server function that only reads */
+  isRead(url, method) {
+    const m = /\/rest\/v1\/(rpc\/)?([A-Za-z0-9_]+)/.exec(url);
+    if (!m) return false;
+    return m[1] ? this.READS.has(m[2]) : method === 'GET' || method === 'HEAD';
+  },
+  /** one try, given up after ms (reported the way a dropped connection is) */
+  async once(input, init, ms) {
+    const ctl = new AbortController(), outer = init && init.signal;
+    let late = false;
+    const stop = () => ctl.abort();
+    if (outer) { if (outer.aborted) ctl.abort(); else outer.addEventListener('abort', stop, { once: true }); }
+    const timer = setTimeout(() => { late = true; ctl.abort(); }, ms);
+    try { return await this.raw(input, Object.assign({}, init, { signal: ctl.signal })); }
+    catch (e) { if (late) throw new TypeError('Failed to fetch: the server did not answer in time'); throw e; }
+    finally { clearTimeout(timer); if (outer) outer.removeEventListener('abort', stop); }
+  },
+  async fetch(input, init) {
+    const url = typeof input === 'string' ? input : '';
+    const method = String((init && init.method) || 'GET').toUpperCase();
+    if (!url || !Net.isRead(url, method)) return Net.raw(input, init);
+    for (let n = 0; ; n++) {
+      let res = null, err = null;
+      try { res = await Net.once(input, init, Net.TIMEOUT); } catch (e) { err = e; }
+      if (!err && res.status !== 502 && res.status !== 503 && res.status !== 504) return res;
+      const gone = !!(init && init.signal && init.signal.aborted);       // the game itself gave up on it
+      const again = n === 0 && !gone && !Net.trouble();
+      if (!gone) Net.bad.push(Date.now());
+      if (!again) { if (err) throw err; return res; }
+      await new Promise((r) => setTimeout(r, Net.WAIT + Math.random() * Net.WAIT));
+    }
+  }
+};
+
 /** a Supabase or network failure as an Error the rest of the game reads:
  *  auth failures carry the same codes the sign-in page already words */
 function cloudError(e, fallback) {
@@ -5972,7 +6021,8 @@ const Cloud = {
       AuthStore.sweep();
       this.sb = mod.createClient(SUPABASE.url, SUPABASE.key, {
         auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storage: AuthStore },
-        realtime: { params: { eventsPerSecond: 10 } }
+        realtime: { params: { eventsPerSecond: 10 } },
+        global: { fetch: Net.fetch }
       });
       this.on = true;
       this.ready = true;
@@ -6641,22 +6691,46 @@ const Cloud = {
   },
 
   /**
-   * Appends one row to the admin-only run history: every attempt, whether
-   * it finished, was restarted or was cut short. Fire-and-forget.
+   * Adds one row to the admin-only run history: every attempt, whether it
+   * finished, was restarted or was cut short. Fire-and-forget. The rows go
+   * together (a finish, eight waiting, or 40 s, whichever is first): most
+   * attempts end in a restart seconds after the last, and one request for
+   * each was a tenth of everything the server was asked (2026-12-11).
    */
-  async logRun(entry) {
+  _log: [], _logT: 0, _logN: new WeakMap(),
+  logRun(entry) {
     if (!this.on || !this.user) return;
+    const { kind, courseId, outcome, timeMs, ...rest } = entry;
+    rest.at = Date.now();                    // when it happened (the row's own date is when it was sent)
+    this._log.push({ uid: this.user.uid, display_name: this.name(), kind, course_id: courseId,
+      outcome: outcome || null, time_ms: Math.max(1, Math.min(599999, Math.round(timeMs))), data: rest });
+    if (this._log.length > 60) this._log.splice(0, this._log.length - 60);
+    const soon = outcome === 'finished' || this._log.length >= 8;
+    if (soon) { clearTimeout(this._logT); this._logT = 0; }
+    if (!this._logT) this._logT = setTimeout(() => { this._logT = 0; this.flushLog(); }, soon ? 1500 : 40000);
+  },
+  async flushLog() {
+    clearTimeout(this._logT); this._logT = 0;
+    const uid = this.user && this.user.uid;
+    const rows = this._log.filter((r) => r.uid === uid);          // (someone else's, after a change of player: dropped)
+    this._log = [];
+    if (!rows.length || !this.on) return;
     try {
-      const { kind, courseId, outcome, timeMs, ...rest } = entry;
-      const { error } = await this.sb.from('run_log').insert({
-        uid: this.user.uid, display_name: this.name(), kind, course_id: courseId,
-        outcome: outcome || null, time_ms: Math.max(1, Math.min(599999, Math.round(timeMs))), data: rest
-      });
+      const { error } = await this.sb.from('run_log').insert(rows);
       if (error) throw error;
-    } catch (e) { console.warn('aiPolytrack: could not log run', e && e.message); }
+    } catch (e) {
+      console.warn('aiPolytrack: could not log runs', e && e.message);
+      // the server did not answer: once more with the next lot. A refusal is final.
+      if (cloudError(e).code === 'db/unavailable') {
+        const keep = rows.filter((r) => { const n = (this._logN.get(r) || 0) + 1; this._logN.set(r, n); return n < 2; });
+        this._log = keep.concat(this._log).slice(-60);
+        if (this._log.length && !this._logT) this._logT = setTimeout(() => { this._logT = 0; this.flushLog(); }, 40000);
+      }
+    }
   }
 
 };
+document.addEventListener('visibilitychange', () => { if (document.hidden && Cloud._log.length) Cloud.flushLog(); });
 // First-clearing a course used to pay CREDITS_PER_CLEAR (100) credits —
 // removed; see Game.finishLevel and Cloud.pushBest. Credits now come from
 // the credits-run grind (+1) and the special long course's own reward.
@@ -17479,7 +17553,7 @@ const Daily = {
     for (const d of due) { try { await Cloud.rpc('settle_daily', { p_day: d }); } catch (e) { /* the database may not have it yet */ } }
     try {
       this.results = await Cloud.q(Cloud.sb.from('daily_results').select('*').order('day', { ascending: false }).limit(7));
-    } catch (e) { this.results = []; }
+    } catch (e) { if (!this.results || !Net.down(e)) this.results = []; }
     this.wins();
     if (Game.state === 'daily') this.render();
     if (Game.state === 'menu') this.tile();
@@ -17705,7 +17779,7 @@ const SeasonMaps = {
   loaded: false,       // the server has answered at least once
   bare: false,         // this file has no maps of its own (LEVELS is sixteen empty places): set at boot
   at: 0, offAt: 0, skew: 0, rev: 0, late: 0, fails: 0, timer: 0, loading: null, failed: false,
-  sig: [], base: null,
+  sig: [], base: null, KEEP: 'aipolytrack.seasonMaps',
   lobby: { id: 'lobby', section: -1, name: '', blurb: '', build() { return S4.build('lobby', 14, [['S', 140]]); } },
   /** the server's clock */
   now() { return Date.now() + this.skew; },
@@ -17762,6 +17836,7 @@ const SeasonMaps = {
         if (Medals.missing(e)) this.offAt = Date.now();      // an older server: this file's own maps, and no fuss
         else { this.failed = true; this.fails++; console.warn('aiPolytrack: the season\'s maps could not be read', e && e.code, e && e.message); }
         this.loaded = this.loaded || !this.bare;
+        if (this.failed) this.fromKept();
         this.schedule();
         return this.on;
       } finally { if (this.loading === job) this.loading = null; }
@@ -17812,11 +17887,29 @@ const SeasonMaps = {
       if (!lv.closed && (!was || was.closed)) opened.push(i);
     });
     this.on = true;
+    if (!ans.kept) this.keep(ans);
     if (opened.length) this.late = 0;
     COURSE_IDS.splice(0, COURSE_IDS.length, ...LEVELS.filter((l) => !l.closed).map((l) => l.id));
     this.schedule();
     if (changed) this.refresh(first, opened, moved);
     return true;
+  },
+  /* The last answer is kept in this browser. With no maps in this file, a page opened while the
+     server does not answer would otherwise show sixteen empty places (2026-12-11): it shows the
+     maps as they last were, and the server's next answer replaces them. Nothing is kept that
+     the server had not already sent here: a section still closed has no road in it. */
+  keep(ans) {
+    try { localStorage.setItem(this.KEEP, JSON.stringify({ season: ans.season, maps: ans.maps, royale: ans.royale || null, at: Date.now() })); }
+    catch (e) { /* storage full or blocked: nothing kept */ }
+  },
+  /** the kept answer, when this file has no maps and the server's are not here yet; true when it is now in use */
+  fromKept() {
+    if (this.on || !this.bare) return false;
+    let k = null;
+    try { k = JSON.parse(localStorage.getItem(this.KEEP) || 'null'); } catch (e) { k = null; }
+    if (!k || k.season !== SEASON || !Array.isArray(k.maps) || !(Date.now() - k.at < 3 * 86400000)) return false;
+    try { return this.apply({ season: k.season, maps: k.maps, royale: k.royale, kept: true }); }
+    catch (e) { console.warn('aiPolytrack: the kept maps could not be used', e && e.message); return false; }
   },
   /** the server has no maps for this season (any more): this file's own, as they were */
   revert() {
@@ -21090,7 +21183,7 @@ const PodiumPass = {
       const r = await Cloud.rpc('my_podium_pass');
       this.st = r && typeof r === 'object' ? r : null;
       this.skew = this.st && this.st.now ? Date.parse(this.st.now) - Date.now() : 0;
-    } catch (e) { this.st = null; }        // a server from before the pass
+    } catch (e) { if (!Net.down(e)) this.st = null; }        // a server from before the pass (one that just did not answer: as it was)
     this.show();
     clearInterval(this.timer); this.timer = 0;
     if (this.active()) this.timer = setInterval(() => { if (!document.hidden) this.load(true); }, 60000);
@@ -21398,7 +21491,7 @@ const Garage = {
   async loadShop(force) {
     if (!Cloud.on || !Cloud.user) return;
     if (!force && this.shop && Date.now() < this.shop.ends) return;
-    try { this.shop = await Cloud.rpc('shop_today'); } catch (e) { this.shop = null; }
+    try { this.shop = await Cloud.rpc('shop_today'); } catch (e) { if (!Net.down(e)) this.shop = null; }
     if (Game.state === 'garage' && this.tab === 'shop') this.renderShop();
   },
   /** new XP from the server (a total, or with total false the amount gained) */
@@ -25275,7 +25368,7 @@ const Modes = {
   async loadPot(force) {
     if (!Cloud.on || !Cloud.user) { this.renderPot(); return; }
     if (!force && this.pot && Date.now() - this.potAt < 30000) { this.renderPot(); return; }
-    try { this.pot = await Cloud.rpc('pot_today'); this.potAt = Date.now(); } catch (e) { this.pot = null; }
+    try { this.pot = await Cloud.rpc('pot_today'); this.potAt = Date.now(); } catch (e) { if (!Net.down(e)) this.pot = null; }
     this.renderPot();
     if (this.pot && this.pot.entered) {
       try {
@@ -28232,7 +28325,7 @@ const Champion = {
       }
       this.data = d;
       if (!$('wnBox').hidden) WhatsNew.note();
-    } catch (e) { this.data = null; }
+    } catch (e) { if (!Net.down(e)) this.data = null; }
     this.render();
   },
   /** the standings of LAST from the boards, in close_season's own order: most maps, lowest total, then who got there first */
@@ -34523,8 +34616,11 @@ const Game = {
     // holding an access code doesn't flash through the closed screen.
     if (!Hours.canPlay()) await Hours.refresh();
     // the season's maps: asked for first when this file has none of its own (so the menu comes up with them), otherwise in the background
-    if (SeasonMaps.bare) await Promise.race([SeasonMaps.load(true), new Promise((r) => setTimeout(r, 5000))]);
-    else SeasonMaps.load(true);
+    if (SeasonMaps.bare) {
+      await Promise.race([SeasonMaps.load(true), new Promise((r) => setTimeout(r, 5000))]);
+      // (no answer yet: the maps as this browser last had them, until it comes)
+      if (!SeasonMaps.on) SeasonMaps.fromKept();
+    } else SeasonMaps.load(true);
     this.toMenu();
     RunHides.load(true);
     this.loadCloudData(user.uid, fresh);

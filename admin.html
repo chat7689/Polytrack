@@ -2244,8 +2244,13 @@ $('page-security').addEventListener('click', async (ev) => {
 
 let pcCfg = null;
 /** the credit shop: its Payment Link and every purchase */
-async function loadShop() {
-  try {
+async function loadShop(ask) {
+  if (!ask && Dash.school()) {
+    // (school hours: these totals read the whole credit history, so they wait for a press)
+    const el = $('shopStats');
+    el.textContent = 'Shop figures are not loaded during school hours. ';
+    el.appendChild(h('button', { type: 'button', text: 'Load them now', click: () => { el.textContent = 'Loading…'; loadShop(true); } }));
+  } else try {
     const st = await rpc('admin_shop_stats');
     $('shopStats').innerHTML = 'In-game shop: <b>' + st.shopToday + '</b> items bought in the last day, <b>' + fmtCredits(st.shopCredits) + '</b> credits spent there in all · Race Pass: <b>' +
       st.passPlayers + '</b> players this season, <b>' + st.plus + '</b> with Pass+' +
@@ -2627,14 +2632,27 @@ const Dash = {
       if (all || !this.stats || Date.now() - this.statsAt > 5 * 60000) await this.loadStats();
     } finally { this.busy = false; }
   },
-  /** every minute while the tab is showing and one of these pages is open */
+  /** every five minutes while the tab is showing and one of these pages is open (every minute was a load the
+   *  smallest server felt at its busiest: 2026-12-11); the Reload button asks at once */
   watch() {
     clearInterval(this.timer); this.timer = 0;
     const on = !document.hidden && !$('panel').classList.contains('hide') && this.PAGES.includes(currentPage);
-    $('dashLive').textContent = on ? 'refreshes every minute' : (document.hidden ? 'paused while this tab is hidden' : '');
-    if (!on) return;
-    if (Date.now() - this.actAt > 55000) this.refresh(false);
-    this.timer = setInterval(() => this.refresh(false), 60000);
+    // while players are in (school hours) these figures are asked for by hand only: counting them reads whole
+    // tables, and on 2026-12-11 that was the last straw for a server already at its busiest
+    const school = on && this.school();
+    $('dashLive').textContent = school ? 'school hours: press Reload for new figures' : on ? 'refreshes every 5 minutes' : (document.hidden ? 'paused while this tab is hidden' : '');
+    if (!on || school) return;
+    if (Date.now() - this.actAt > 290000) this.refresh(false);
+    this.timer = setInterval(() => this.refresh(false), 300000);
+  },
+  /** Monday to Friday, 8:30 to 15:30 Pacific: when the game is open and busy */
+  school(at) {
+    try {
+      const f = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
+        .formatToParts(at || new Date()).reduce((o, x) => { o[x.type] = x.value; return o; }, {});
+      const m = (parseInt(f.hour, 10) % 24) * 60 + parseInt(f.minute, 10);
+      return f.weekday !== 'Sat' && f.weekday !== 'Sun' && m >= 510 && m < 930;
+    } catch (e) { return false; }
   },
   setRange(r) { this.range = r; this.refresh(true); },
   render() { this.renderTiles(); this.renderCharts(); renderMapsPage(); renderModes(); renderEconomy(); renderSecChart(); this.renderRange(); },
